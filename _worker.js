@@ -718,6 +718,20 @@ export default {
       return serveCached(request, ctx, targetUrl, false, injectedAuth);
     }
 
+    // —— 站点配置动态生成：注入 Worker 环境变量 DOMAIN（未设置/空白默认 example.com）——
+    // 部署时该端点覆盖仓库里的静态 config.js；JSON.stringify 转义防注入；
+    // no-store 保证控制台改变量后立即生效
+    if (pathname === '/assets/js/config.js') {
+      const raw = String(env.DOMAIN ?? '').trim();
+      const domain = raw || 'example.com';
+      return new Response(`window.CF_PROXY = { DOMAIN: ${JSON.stringify(domain)} };\n`, {
+        headers: {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
     // —— 静态资源 ——
     try {
       const assetsResp = await env.ASSETS.fetch(request);

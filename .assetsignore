@@ -6,7 +6,6 @@ wrangler.jsonc
 .git
 .gitignore
 .wrangler
-.github
 
 # 项目文档（无需通过站点公开）
 AGENTS.md

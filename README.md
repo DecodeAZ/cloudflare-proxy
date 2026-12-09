@@ -43,7 +43,7 @@ Docker 常驻加速：修改 `/etc/docker/daemon.json` 添加 `"registry-mirrors
 npx wrangler deploy
 ```
 
-4. （可选）编辑 `assets/js/config.js`：`DOMAIN` 留空即自动使用当前访问域名，仅当页面域名与加速域名不同时才需设置（页面会自动替换所有示例中的占位符）
+4. 在 Worker → Settings → Variables and Secrets 设置变量 `DOMAIN` = 你的加速域名——Worker 运行时动态生成 `assets/js/config.js`，页面示例的占位域名自动替换，改动即时生效无需重新部署；未设置时默认显示 `example.com`（仓库内 `assets/js/config.js` 仅供本地预览，勿提交真实域名）
 5. （可选）设置 secrets：`npx wrangler secret put STATS_TOKEN`（统计页口令）、`DOCKER_USERNAME` / `DOCKER_PASSWORD`（账号配额注入）、`DOCKER_WINDOW_QUOTA`（6h 窗口配额，默认 200）
 6. （可选）绑定自定义域名：Worker → Settings → Domains & Routes → 添加自定义域
 

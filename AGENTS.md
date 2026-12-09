@@ -19,7 +19,8 @@ assets/js/layout.js   Shared layout (tailwind.config, navbar, footer — injecte
 assets/js/main.js     Shared JS (tabs, copy buttons, auto-init on DOMContentLoaded)
 assets/js/gh.js       GitHub page URL generator logic
 assets/js/docker.js   Docker page OS tab switcher
-assets/icons/         Reserved for icon SVGs (currently empty)
+assets/js/config.js   Local-preview domain config (served dynamically by the Worker from env.DOMAIN when deployed)
+assets/icons/         favicon.svg (referenced by all public pages + /stats)
 ```
 
 ## Architecture notes
@@ -46,6 +47,7 @@ assets/icons/         Reserved for icon SVGs (currently empty)
 | `/<registry>/<path>` | If first segment is known registry (ghcr.io, quay.io, etc), proxy (manual/curl form, no `/v2/` prefix) |
 | `/https://...` or `/http://...` | Strip leading `/`, proxy to target URL |
 | `/stats` | Private stats page `stats.html` (via the extensionless `.html` fallback; not linked in nav) |
+| `/assets/js/config.js` | Generated at runtime from `env.DOMAIN` (default `example.com`) — overrides the repo's static copy |
 | Everything else | `env.ASSETS.fetch(request)` — serve static file |
 
 Key features:
@@ -112,15 +114,9 @@ Custom Tailwind colors (set in `assets/js/layout.js`):
 
 ## Site configuration
 
-`assets/js/config.js` holds an OPTIONAL domain override — no real domain may be committed to the repo:
+The domain shown in page examples comes from the **Worker env var `DOMAIN`** (dashboard → Settings → Variables and Secrets; not a secret — a plain Text variable is fine). The Worker intercepts `GET /assets/js/config.js` and generates `window.CF_PROXY = { DOMAIN: ... }` at runtime (`JSON.stringify`-escaped; `env.DOMAIN` unset/blank → default `'example.com'`; `Cache-Control: no-store` so dashboard changes apply immediately). The repo's `assets/js/config.js` (`DOMAIN: ''`) is for local static preview only and is never served by a deployed Worker. Never commit real domains.
 
-```js
-window.CF_PROXY = {
-  DOMAIN: '', // empty → auto-use the current hostname
-};
-```
-
-Domain resolution is `CF_PROXY.DOMAIN || location.hostname` (both `main.js` and `gh.js`). At page load, all instances of the `your-domain.com` placeholder (text nodes, attributes) are auto-replaced with the resolved domain — no manual find-and-replace needed. Set the override only for the rare case where pages are served from a domain different from the accelerator domain.
+Frontend resolution chain: `CF_PROXY.DOMAIN || location.hostname` (`main.js` / `gh.js` / hero button). Served through the Worker, `DOMAIN` is always populated (at minimum `example.com`), so placeholder replacement always fires.
 
 ## Pre-delivery checks
 
