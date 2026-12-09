@@ -77,7 +77,7 @@ tailwind.config = {
       '<a href="/docker.html" class="hover:text-brand-text transition-colors duration-200">Docker 加速</a>' +
       '<a href="/docs.html" class="hover:text-brand-text transition-colors duration-200">文档</a>' +
     '</div>' +
-    '<span>Powered by Cloudflare Pages</span>' +
+    '<span>Powered by Cloudflare Workers</span>' +
   '</div>' +
 '</footer>';
 

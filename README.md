@@ -1,6 +1,6 @@
 # Cloudflare Proxy — GitHub/Docker 加速站
 
-基于 Cloudflare Pages + Worker 的自建加速代理：GitHub Clone/Release/Raw 下载加速、Docker Hub 镜像代理，兼容 GHCR / Quay / GCR 等第三方 Registry。零构建、零依赖、免费部署。
+基于 Cloudflare Workers（静态资源 + `_worker.js` 代理）的自建加速代理：GitHub Clone/Release/Raw 下载加速、Docker Hub 镜像代理，兼容 GHCR / Quay / GCR 等第三方 Registry。零构建、零依赖、免费部署。
 
 ## 功能特性
 
@@ -10,9 +10,11 @@
 | Docker 镜像 | Registry Mirror 方式代理 Docker Hub；`docker pull 你的域名/nginx` 单次拉取 |
 | 多 Registry | 自动识别 `ghcr.io`、`quay.io`、`gcr.io`、`registry.k8s.io` 等，无需单独配置 |
 | 自动鉴权 | 拦截 401 挑战 → 获取 Bearer Token → 自动重试；支持 `docker login` 透传账号配额，规避匿名限流 |
+| 账号配额注入 | 可选设置 `DOCKER_USERNAME` / `DOCKER_PASSWORD`：匿名拉取改走部署者账号配额（官方免费档 200 次/6h）；客户端自带凭据时优先用客户端的 |
+| 请求统计 | 可选：`/stats` 私有页（`STATS_TOKEN` 保护）——当天全部请求公网 IP（含归属地）+ 6 小时滑动窗口配额余量进度条 |
 | S3 反代 | 拦截 302/307 重定向到 AWS S3 的响应并重新代理，解决国内直连 S3 慢的问题 |
 | 边缘缓存 | Docker blob 缓存 7 天、GitHub raw/archive 缓存 1 小时，命中后不回源 |
-| 防滥用 | 拦截扫描器 UA，屏蔽 `/v2/_catalog` 枚举接口 |
+| 防滥用 | 拦截扫描器 UA，屏蔽 `/v2/_catalog` 枚举接口；出站 SSRF 防护（仅 http/https，拒绝内网/私有/保留地址） |
 
 ## 快速使用
 
@@ -31,24 +33,26 @@ docker pull 你的域名/library/nginx:latest
 
 Docker 常驻加速：修改 `/etc/docker/daemon.json` 添加 `"registry-mirrors": ["https://你的域名"]` 后重启 Docker。
 
-## 部署（Cloudflare Pages，约 5 分钟）
+## 部署（Cloudflare Workers，约 5 分钟）
 
 1. Fork 本仓库：[github.com/DecodeAZ/cloudflare-proxy](https://github.com/DecodeAZ/cloudflare-proxy)
-2. Cloudflare Dashboard → Workers & Pages → 创建 → Pages → 连接 Git，选中 Fork 的仓库
-3. 构建配置全部留空：构建命令为空、输出目录填 `/`
-4. 编辑 `assets/js/config.js`，将 `DOMAIN` 改为你的实际域名（页面会自动替换所有示例中的占位符）
-5. 绑定自定义域名（可选）：Pages 项目 → 自定义域 → 添加 CNAME
-
-也可以用 Wrangler 命令行部署（配置见 `wrangler.jsonc`）：
+2. Cloudflare Dashboard → Workers & Pages → 创建 → Workers → 连接 Git（Workers Builds），选中 Fork 的仓库——仓库自带 `wrangler.jsonc`（静态资源托管 + 代理 Worker + 可选统计 Durable Object），无需构建配置
+3. 也可以用 Wrangler 命令行本地部署：
 
 ```bash
 npx wrangler deploy
 ```
 
+4. 编辑 `assets/js/config.js`，将 `DOMAIN` 改为你的实际域名（页面会自动替换所有示例中的占位符）
+5. （可选）设置 secrets：`npx wrangler secret put STATS_TOKEN`（统计页口令）、`DOCKER_USERNAME` / `DOCKER_PASSWORD`（账号配额注入）、`DOCKER_WINDOW_QUOTA`（6h 窗口配额，默认 200）
+6. （可选）绑定自定义域名：Worker → Settings → Domains & Routes → 添加自定义域
+
 ## 项目结构
 
 ```
-_worker.js            Worker：代理路由、Docker 鉴权、S3 反代、缓存、防滥用
+_worker.js            Worker：代理路由、Docker 鉴权、S3 反代、缓存、防滥用、请求统计
+stats.html            私有统计页（/stats，STATS_TOKEN 保护，不挂导航）
+wrangler.jsonc        Worker 配置：静态资源 + PROXY_STATS Durable Object（SQLite 迁移）
 index.html            首页（功能介绍、快速上手、FAQ）
 gh.html               GitHub 加速页（代理链接生成器）
 docker.html           Docker 加速页（各 OS 配置教程）
@@ -63,7 +67,8 @@ assets/js/docker.js   Docker 页系统标签切换
 ## 常见问题
 
 - **收费吗？** 不收费。Workers 免费计划每日 10 万次请求，个人使用足够。
-- **Docker 拉取报 429 / TOOMANYREQUESTS？** Docker Hub 对匿名拉取限流（100 次/6 小时）且所有用户共享代理出口 IP。执行 `docker login 你的域名` 用自己的 Docker Hub 账号登录一次即可改用个人配额（免费账户 200 次/6 小时）。
+- **Docker 拉取报 429 / TOOMANYREQUESTS？** Docker Hub 对匿名拉取限流（100 次/6 小时）且所有用户共享代理出口 IP。执行 `docker login 你的域名` 用自己的 Docker Hub 账号登录一次即可改用个人配额（免费账户 200 次/6 小时）；部署者也可在服务端注入账号（`DOCKER_USERNAME` / `DOCKER_PASSWORD`），让所有匿名拉取走该账号配额。
+- **/stats 页面是什么？** 可选私有管理页：设置 `STATS_TOKEN` 后查看当天全部请求公网 IP（含归属地）与账号 6 小时滑动窗口配额余量进度条；数据端点无正确口令返回 404，页面不挂导航。
 - **支持 SSH（git@）地址吗？** 不支持，Worker 只处理 HTTP/HTTPS。
 - **想代理其他网站？** 在 `_worker.js` 的 `ALLOWED_HOSTS` 数组中添加目标域名。
 

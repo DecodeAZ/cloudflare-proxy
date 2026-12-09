@@ -147,6 +147,7 @@ docker login <span class="text-sky-400">your-domain.com</span>
 docker pull <span class="text-yellow-400">nginx:latest</span></code>
           </div>
           <p class="text-brand-muted text-xs mt-3">用户名 / 密码即 hub.docker.com 注册的账号；凭据仅保存在本机，代理透传给 Docker 官方认证服务器。</p>
+          <p class="text-brand-muted text-xs mt-2">部署者也可在服务端注入账号（Worker 环境变量设置 <code class="px-1 py-0.5 bg-brand-hover rounded font-mono text-brand-accent">DOCKER_USERNAME</code> / <code class="px-1 py-0.5 bg-brand-hover rounded font-mono text-brand-accent">DOCKER_PASSWORD</code>）：此后所有匿名拉取改走部署者账号配额，无需客户端登录；配合私有统计页 <code class="px-1 py-0.5 bg-brand-hover rounded font-mono text-brand-accent">/stats</code> 可以 6 小时窗口进度条查看配额余量。</p>
         </div>
       </div>
     </div>
@@ -219,7 +220,7 @@ docker pull <span class="text-yellow-400">nginx:latest</span></code>
           </div>
           <h3 class="font-semibold">更多仓库</h3>
         </div>
-        <code class="text-xs font-mono text-brand-muted">自定义配置</code>
+        <code class="text-xs font-mono text-brand-muted">docker.cloudsmith.io 内置 · 其余经 DOCKER_REGISTRIES 扩展</code>
       </div>
     </div>
   </div>

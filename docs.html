@@ -51,24 +51,27 @@
       <div class="flex items-start gap-4">
         <div class="w-10 h-10 rounded-xl bg-brand-accent flex items-center justify-center shrink-0 text-slate-900 font-bold text-lg">2</div>
         <div class="flex-1 min-w-0">
-          <h2 class="text-xl font-semibold mb-1">连接到 Cloudflare Pages</h2>
-          <p class="text-brand-muted text-sm mb-4">登录 Cloudflare Dashboard，进入 <strong class="text-brand-text">Workers &amp; Pages</strong> → 创建应用程序 → Pages → 连接到 Git。</p>
+          <h2 class="text-xl font-semibold mb-1">创建 Cloudflare Worker</h2>
+          <p class="text-brand-muted text-sm mb-4">两种方式任选。推荐：Cloudflare Dashboard → <strong class="text-brand-text">Workers &amp; Pages</strong> → 创建 → Workers → 连接 Git（Workers Builds），选中你 Fork 的仓库；或者本地用 Wrangler 直接部署。</p>
           <ul class="space-y-2 text-sm text-brand-muted list-disc list-inside">
-            <li>选择你 Fork 的仓库</li>
-            <li>构建命令：留空（纯静态站点）</li>
-            <li>输出目录：<code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">/</code></li>
-            <li>点击「保存并部署」</li>
+            <li>仓库自带 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">wrangler.jsonc</code>：静态资源目录 + <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">ASSETS</code> 绑定，无需构建配置</li>
+            <li>可选统计能力：<code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">PROXY_STATS</code> Durable Object 绑定 + SQLite 迁移（配置已在仓库内）</li>
+            <li>Workers Builds 连接仓库后保存即部署；本地方式执行下方命令</li>
+            <li>部署后在 Worker → Settings → Variables and Secrets 配置密钥（见下方命令）</li>
           </ul>
           <div class="mt-4 bg-[#0B1120] rounded-xl p-4 font-mono text-xs overflow-x-auto code-block relative group">
             <button class="absolute top-3 right-3 p-1.5 rounded-lg bg-brand-hover/80 hover:bg-brand-hover text-brand-muted hover:text-brand-text transition-colors duration-200 cursor-pointer opacity-0 group-hover:opacity-100 copy-btn" title="复制">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             </button>
             <code>
-<span class="text-brand-muted">构建配置</span>
-Framework preset:  <span class="text-brand-accent">None</span>
-Build command:     <span class="text-brand-muted">(leave empty)</span>
-Output directory:  <span class="text-yellow-400">/</span>
-Root directory:    <span class="text-brand-muted">(leave empty)</span></code>
+<span class="text-brand-muted"># 本地部署（使用仓库内 wrangler.jsonc）</span>
+npx wrangler deploy
+
+<span class="text-brand-muted"># 可选 secrets：统计页口令 / 账号注入 / 窗口配额（默认 200 次/6h）</span>
+npx wrangler secret put STATS_TOKEN
+npx wrangler secret put DOCKER_USERNAME
+npx wrangler secret put DOCKER_PASSWORD
+npx wrangler secret put DOCKER_WINDOW_QUOTA</code>
           </div>
         </div>
       </div>
@@ -79,15 +82,19 @@ Root directory:    <span class="text-brand-muted">(leave empty)</span></code>
       <div class="flex items-start gap-4">
         <div class="w-10 h-10 rounded-xl bg-brand-accent flex items-center justify-center shrink-0 text-slate-900 font-bold text-lg">3</div>
         <div class="flex-1 min-w-0">
-          <h2 class="text-xl font-semibold mb-1">_worker.js 自动识别</h2>
-          <p class="text-brand-muted text-sm mb-4">项目根目录的 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">_worker.js</code> 会在部署时自动被 Cloudflare Pages 识别为 Worker。它提供以下代理能力：</p>
+          <h2 class="text-xl font-semibold mb-1">_worker.js 内置的代理能力</h2>
+          <p class="text-brand-muted text-sm mb-4">仓库根目录的 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">_worker.js</code> 即 Worker 本体，代理路由与静态页面托管（Workers 静态资源模式）由它一并处理。功能一览：</p>
           <dl class="text-sm text-brand-muted space-y-2 mb-4">
             <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">GitHub</dt><dd>Release 下载、Git Clone、Raw 文件、Archive 归档 — 通过 <code class="px-1 py-0.5 bg-brand-hover rounded text-xs font-mono">/https://github.com/...</code> 路径代理</dd></div>
             <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">Docker Hub</dt><dd>Registry Mirror — 通过 <code class="px-1 py-0.5 bg-brand-hover rounded text-xs font-mono">/v2/...</code> 路径代理到 registry-1.docker.io</dd></div>
             <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">Docker Auth</dt><dd>自动解析 401 WWW-Authenticate → 获取 Bearer Token → 重试请求</dd></div>
             <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">S3 反代</dt><dd>拦截 302/307 重定向到 AWS S3 的响应，通过 Worker 重新代理（解决中国大陆访问问题）</dd></div>
             <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">多 Registry</dt><dd>支持 GHCR、Quay.io、GCR、K8s Registry 等第三方容器镜像仓库</dd></div>
-            <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">静态页面</dt><dd>非代理路径 → <code class="px-1 py-0.5 bg-brand-hover rounded text-xs font-mono">env.ASSETS.fetch()</code> → 返回 Pages 托管的前端页面</dd></div>
+            <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">账号配额注入</dt><dd>可选设置 <code class="px-1 py-0.5 bg-brand-hover rounded text-xs font-mono">DOCKER_USERNAME</code> / <code class="px-1 py-0.5 bg-brand-hover rounded text-xs font-mono">DOCKER_PASSWORD</code>：匿名拉取改走部署者的 Docker Hub 账号（免费档 200 次/6h）；客户端自带登录凭据时优先用客户端的</dd></div>
+            <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">429 引导</dt><dd>Hub 匿名配额耗尽时把 429 转成 401 挑战引导登录，避免 daemon 静默回退到被阻断的直连地址</dd></div>
+            <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">请求统计</dt><dd>可选：绑定 SQLite Durable Object + <code class="px-1 py-0.5 bg-brand-hover rounded text-xs font-mono">STATS_TOKEN</code>，<code class="px-1 py-0.5 bg-brand-hover rounded text-xs font-mono">/stats</code> 私有页展示当天全部请求公网 IP（含归属地）与 6 小时滑动窗口配额余量进度条</dd></div>
+            <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">安全加固</dt><dd>服务端出站仅允许 http/https 且拒绝内网/私有/保留地址（SSRF 防护）；拦截扫描器 UA 与 <code class="px-1 py-0.5 bg-brand-hover rounded text-xs font-mono">/v2/_catalog</code> 枚举接口</dd></div>
+            <div class="flex gap-2"><dt class="text-brand-accent font-medium shrink-0">静态页面</dt><dd>非代理路径 → <code class="px-1 py-0.5 bg-brand-hover rounded text-xs font-mono">env.ASSETS.fetch()</code> → 返回 Workers 静态资源托管的前端页面</dd></div>
           </dl>
           <p class="text-brand-muted text-xs">完整代码见仓库根目录的 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">_worker.js</code>，无需修改即可部署使用。</p>
         </div>
@@ -100,14 +107,14 @@ Root directory:    <span class="text-brand-muted">(leave empty)</span></code>
         <div class="w-10 h-10 rounded-xl bg-brand-accent flex items-center justify-center shrink-0 text-slate-900 font-bold text-lg">4</div>
         <div class="flex-1 min-w-0">
           <h2 class="text-xl font-semibold mb-1">绑定自定义域名（可选）</h2>
-          <p class="text-brand-muted text-sm mb-4">进入 Pages 项目 → 自定义域 → 添加你的域名。配置 DNS CNAME 记录指向 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">your-project.pages.dev</code>。</p>
+          <p class="text-brand-muted text-sm mb-4">进入 Worker → Settings → Domains &amp; Routes → 添加自定义域。域名的 DNS 托管在同一 Cloudflare 账号时记录会自动配置；否则需在 DNS 服务商手动添加 CNAME 指向 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">your-worker.subdomain.workers.dev</code>。</p>
           <div class="bg-[#0B1120] rounded-xl p-3 font-mono text-sm overflow-x-auto code-block relative group">
             <button class="absolute top-3 right-3 p-1.5 rounded-lg bg-brand-hover/80 hover:bg-brand-hover text-brand-muted hover:text-brand-text transition-colors duration-200 cursor-pointer opacity-0 group-hover:opacity-100 copy-btn" title="复制">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             </button>
             <code>
 <span class="text-brand-muted">Type</span>  <span class="text-brand-muted">Name</span>  <span class="text-brand-muted">Target</span>
-<span class="text-brand-accent">CNAME</span> <span class="text-yellow-400">@</span>    <span class="text-sky-400">your-project.pages.dev</span></code>
+<span class="text-brand-accent">CNAME</span> <span class="text-yellow-400">@</span>    <span class="text-sky-400">your-worker.subdomain.workers.dev</span></code>
           </div>
         </div>
       </div>
@@ -180,6 +187,16 @@ Root directory:    <span class="text-brand-muted">(leave empty)</span></code>
         </summary>
         <div class="px-6 pb-4 text-brand-muted text-sm leading-relaxed border-t border-brand-border pt-4">
           Cloudflare Workers 使用共享 IP 池，一般不会被源站封禁。如果遇到 GitHub Rate Limit，可以在 Worker 中添加 GitHub Token 提升限额（5000 req/h）。
+        </div>
+      </details>
+
+      <details class="group bg-brand-card border border-brand-border rounded-xl cursor-pointer">
+        <summary class="flex items-center justify-between px-6 py-4 font-medium select-none marker:hidden">
+          /stats 统计页是什么？需要配置吗？
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="group-open:rotate-180 transition-transform duration-200"><polyline points="6 9 12 15 18 9"/></svg>
+        </summary>
+        <div class="px-6 pb-4 text-brand-muted text-sm leading-relaxed border-t border-brand-border pt-4">
+          可选的私有管理页，默认不启用：绑定 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">PROXY_STATS</code> Durable Object（仓库配置已含）并设置 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">STATS_TOKEN</code> 后，访问 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">/stats</code> 输入口令即可查看当天全部请求公网 IP（含归属地）与账号 Docker Hub 配额余量（6 小时滑动窗口，默认 200 次，可用 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">DOCKER_WINDOW_QUOTA</code> 覆盖）。页面不挂导航、标记 noindex；数据端点 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">/api/stats</code> 无正确口令时返回 404，不暴露存在。
         </div>
       </details>
     </div>

@@ -2,16 +2,16 @@
 
 ## Project overview
 
-Pure static site for a Cloudflare Pages-based GitHub/Docker acceleration proxy landing page + Worker. Zero build step, zero dependencies — HTML + Tailwind CDN + vanilla JS.
+Cloudflare Workers project (static assets + `_worker.js` proxy) for a GitHub/Docker acceleration proxy. Zero build step, zero dependencies — HTML + Tailwind CDN + vanilla JS.
 
 ## File structure
 
 ```
-_worker.js          Cloudflare Pages Worker (proxy logic, auto-detected)
+_worker.js          Cloudflare Workers script (proxy routing + static asset serving)
 index.html          Landing page (hero, features, tabs, FAQ, CTA)
 gh.html             GitHub acceleration page (URL generator, usage examples)
 docker.html         Docker acceleration page (OS-specific config tabs)
-docs.html           Deployment guide (5-step Cloudflare Pages setup)
+docs.html           Deployment guide (Workers setup steps + FAQ)
 stats.html          Private request-stats admin page (quota bar + per-day IP table; not in nav)
 wrangler.jsonc      Workers config: assets binding + PROXY_STATS DO (SQLite migration)
 assets/css/style.css  Shared styles (animations, keyframes, reduced-motion)
@@ -34,16 +34,18 @@ assets/icons/         Reserved for icon SVGs (currently empty)
 
 ### _worker.js routing
 
-Cloudflare Pages auto-detects `_worker.js` in the repo root. Routing logic:
+`_worker.js` is the Worker main script (configured by `wrangler.jsonc`): the Worker handles proxy routes, everything else falls through to the `ASSETS` static binding. Routing logic:
 
 | Request path | Behavior |
 |---|---|
 | `OPTIONS *` | Return 204 CORS preflight |
 | `/v2/auth` | Docker Hub token endpoint (401 challenge realm points here) |
+| `/v2/` (ping, no credentials) | 401 challenge with realm rewritten to `/v2/auth` — the daemon only learns the auth method from the ping response |
 | `/v2/<registry>/...` | daemon-style third-party registry pull (`docker pull domain/ghcr.io/owner/img` sends `/v2/ghcr.io/owner/img/...`); first name segment matched against `DOCKER_REGISTRIES` |
 | `/v2/...` | Proxy to Docker Hub Registry API (`registry-1.docker.io`) |
 | `/<registry>/<path>` | If first segment is known registry (ghcr.io, quay.io, etc), proxy (manual/curl form, no `/v2/` prefix) |
 | `/https://...` or `/http://...` | Strip leading `/`, proxy to target URL |
+| `/stats` | Private stats page `stats.html` (via the extensionless `.html` fallback; not linked in nav) |
 | Everything else | `env.ASSETS.fetch(request)` — serve static file |
 
 Key features:
@@ -126,4 +128,4 @@ window.CF_PROXY = {
 - `prefers-reduced-motion` is respected via CSS override in `assets/css/style.css`.
 - Responsive breakpoints: default (mobile) → `sm:` (640px) → `md:` (768px) → `lg:` (1024px).
 - Copy buttons show a green checkmark SVG for 2 seconds after copying.
-- When deploying: Cloudflare Pages build command = empty, output directory = `/`.
+- When deploying: Cloudflare Workers — the repo carries `wrangler.jsonc` (assets directory `./`, `ASSETS` binding, `PROXY_STATS` DO with SQLite migration); Workers Builds needs no build config, or deploy locally with `npx wrangler deploy`.

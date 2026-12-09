@@ -24,7 +24,7 @@
   <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center relative">
     <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-brand-accent/10 border border-brand-accent/20 text-brand-accent text-sm font-medium mb-8 animate-fade-in">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>
-      Cloudflare Pages 驱动 · 免费使用
+      Cloudflare Workers 驱动 · 免费使用
     </div>
 
     <h1 class="text-4xl sm:text-5xl md:text-6xl font-bold tracking-tight leading-tight animate-fade-in delay-100">
@@ -33,7 +33,7 @@
     </h1>
 
     <p class="mt-6 text-lg md:text-xl text-brand-muted max-w-2xl mx-auto animate-fade-in delay-200">
-      GitHub Release 下载加速、Docker Hub 镜像代理 —— 基于 Cloudflare Pages，免费、高速、零门槛。
+      GitHub Release 下载加速、Docker Hub 镜像代理 —— 基于 Cloudflare Workers，免费、高速、零门槛。
     </p>
 
     <div class="mt-10 flex flex-col items-center gap-4 animate-fade-in delay-300">
@@ -188,11 +188,11 @@ wget <span class="text-sky-400">https://your-domain.com</span>/<span class="text
     <div class="space-y-3">
       <details class="group bg-brand-card border border-brand-border rounded-xl cursor-pointer">
         <summary class="flex items-center justify-between px-6 py-4 font-medium select-none marker:hidden">
-          如何部署到自己的 Cloudflare Pages？
+          如何部署到自己的 Cloudflare Workers？
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="group-open:rotate-180 transition-transform duration-200"><polyline points="6 9 12 15 18 9"/></svg>
         </summary>
         <div class="px-6 pb-4 text-brand-muted text-sm leading-relaxed border-t border-brand-border pt-4">
-          Fork 本项目仓库，在 Cloudflare Pages Dashboard 中连接 GitHub 仓库，设置构建命令为空（纯静态），部署目录为 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">/</code>，<code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">_worker.js</code> 会自动被 Pages 识别。
+          Fork 本项目仓库，在 Cloudflare Dashboard 进入 Workers &amp; Pages → 创建 → Workers，选择连接 Git（Workers Builds）即可；仓库自带 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">wrangler.jsonc</code>（静态资源托管 + 代理 Worker + 可选统计 Durable Object），无需任何构建配置。也可以在本地执行 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">npx wrangler deploy</code> 直接部署。
         </div>
       </details>
 
@@ -202,7 +202,7 @@ wget <span class="text-sky-400">https://your-domain.com</span>/<span class="text
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="group-open:rotate-180 transition-transform duration-200"><polyline points="6 9 12 15 18 9"/></svg>
         </summary>
         <div class="px-6 pb-4 text-brand-muted text-sm leading-relaxed border-t border-brand-border pt-4">
-          完全不需要。Cloudflare Workers 免费计划提供每日 10 万次请求额度，个人使用绰绰有余。Pages 静态托管也完全免费。
+          完全不需要。Cloudflare Workers 免费计划提供每日 10 万次请求额度，静态资源托管与 Durable Object（SQLite）在免费计划下均可用，个人使用绰绰有余。
         </div>
       </details>
 
@@ -222,7 +222,7 @@ wget <span class="text-sky-400">https://your-domain.com</span>/<span class="text
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="group-open:rotate-180 transition-transform duration-200"><polyline points="6 9 12 15 18 9"/></svg>
         </summary>
         <div class="px-6 pb-4 text-brand-muted text-sm leading-relaxed border-t border-brand-border pt-4">
-          GitHub (Release, Clone, Raw, Archive)、Docker Hub、GHCR、Quay.io、NPM Registry、PyPI、Crates.io。通过 Worker 配置可扩展支持更多上游。
+          GitHub（Release、Clone、Raw、Archive、Gist）、Docker Hub、GHCR、Quay.io、GCR、registry.k8s.io、docker.cloudsmith.io。想代理其他网站，把域名加入 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">_worker.js</code> 的 <code class="px-1.5 py-0.5 bg-brand-hover rounded text-xs font-mono text-brand-accent">ALLOWED_HOSTS</code> 数组即可。
         </div>
       </details>
     </div>
