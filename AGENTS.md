@@ -12,6 +12,8 @@ index.html          Landing page (hero, features, tabs, FAQ, CTA)
 gh.html             GitHub acceleration page (URL generator, usage examples)
 docker.html         Docker acceleration page (OS-specific config tabs)
 docs.html           Deployment guide (5-step Cloudflare Pages setup)
+stats.html          Private request-stats admin page (quota bar + per-day IP table; not in nav)
+wrangler.jsonc      Workers config: assets binding + PROXY_STATS DO (SQLite migration)
 assets/css/style.css  Shared styles (animations, keyframes, reduced-motion)
 assets/js/layout.js   Shared layout (tailwind.config, navbar, footer — injected on DOM ready)
 assets/js/main.js     Shared JS (tabs, copy buttons, auto-init on DOMContentLoaded)
@@ -63,21 +65,25 @@ Set these secrets on the Worker (Cloudflare dashboard → Settings → Variables
 - Opt-in: unset ⇒ behavior identical to before (anonymous pulls).
 - Credentials are read only from `env`; no credential literals anywhere in source.
 - The token realm (from upstream 401 `WWW-Authenticate`) is SSRF-validated against `ALLOWED_TOKEN_HOSTS`: only http/https and known Docker registry/auth domains are allowed.
+- Optional `DOCKER_DAILY_QUOTA` (the account's daily pull budget, shown as the stats page's quota bar) is documented under Request statistics below.
 
 ### Request statistics (optional, private)
 
-A Durable Object (`ProxyStats`, bound as `PROXY_STATS`) counts requests per client public IP so a private admin page can show the Top 10 by volume.
+A Durable Object (`ProxyStats`, bound as `PROXY_STATS`) buckets requests per UTC day and per client public IP, so a private admin page can show **all** requesting IPs for the current day (with location) plus an account-quota remaining bar.
 
 | Piece | Where | Notes |
 |---|---|---|
-| `ProxyStats` DO class | `_worker.js` | Single global instance (`global-stats`); SQLite table `ip_counts(ip PRIMARY KEY, count)`, increment = upsert |
-| Counting | `recordProxyHit()` | `ctx.waitUntil` on Docker + generic-proxy branches only (not static/`/api/stats`); reads `CF-Connecting-IP` |
-| `/api/stats` | Worker route | Returns `{top:[{ip,count}]}`; gated by `STATS_TOKEN` secret (header `X-Stats-Token` or `?token=`); 404 if wrong |
-| `/stats` page | `stats.html` | Private admin UI; NOT linked in nav; token kept in `sessionStorage`, sent as a header |
+| `ProxyStats` DO class | `_worker.js` | Single global instance (`global-stats`); SQLite tables `ip_daily(date, ip, country, city, region, requests)` + `day_totals(date, hub_pulls)`; methods `record` / `day` / `reset` |
+| Counting | `recordProxyHit(request, env, ctx, hubPull)` | `ctx.waitUntil` on Docker + generic-proxy branches only (not static/`/v2/auth`/`/api/stats`); IP from `CF-Connecting-IP` (fallback `request.cf.connectingIP`); geo from `request.cf` (country/city/region — free & native, no external service) with `CF-IPCountry` header fallback; day bucket = UTC date |
+| `/api/stats` | Worker route | Returns `{date, quota, ips:[{ip,country,city,region,requests}], hubPulls}` for the current UTC day; gated by `STATS_TOKEN` secret (header `X-Stats-Token` or `?token=`); 404 if wrong token, 503 if DO unbound |
+| `/stats` page | `stats.html` | Private admin UI: quota progress bar + full-day IP table (rank / IP / location / requests) with client-side filter; NOT linked in nav; token kept in `sessionStorage`, sent as a header |
 | `STATS_TOKEN` | secret | Set via `wrangler secret put STATS_TOKEN` or dashboard; required for `/api/stats` |
+| `DOCKER_DAILY_QUOTA` | secret/var (optional) | Account's daily Docker Hub pull budget; passed through as `quota` (unset/invalid → 0 → frontend hides the bar). Read only by `/api/stats`, never by the proxy path |
 
+- Quota semantics: `hubPulls` counts only **account-attributed** Hub pulls — injected account configured (`DOCKER_USERNAME`+`DOCKER_PASSWORD`), client sent no `Authorization` of its own, target is `registry-1.docker.io`. Pulls using the client's own credentials, or anonymous pulls when no account is configured, do not consume the account budget and are not counted. The bar compares `hubPulls` (pulls served through this proxy) against `DOCKER_DAILY_QUOTA` — an estimate of account consumption via this proxy, not a live read from Docker Hub.
+- Retention: `day()` prunes rows older than 7 days on each admin read.
 - Privacy: raw client IPs appear only on the private page behind `STATS_TOKEN`; the page shell is public but carries no data without a valid token.
-- DO model: **SQLite** (new model). Two hard requirements: (1) the free plan REQUIRES the `new_sqlite_classes` migration — the classic `new_classes` fails on free with `code 10097`; (2) the class MUST `extends DurableObject` (imported from `cloudflare:workers`) and call `super(ctx, env)` in the constructor — otherwise the DO does not support RPC and stub calls throw `does not support RPC` → 500. `ProxyStats` uses `this.ctx.storage.sql` (synchronous `exec(sql, ...bindings)`, `?` placeholders spread as args, `.toArray()` to read rows). Get the stub with `env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats'))` (`.get()` needs a `DurableObjectId`, not a raw string). `top()` prunes the table to the top 1000 on each admin read to bound growth. Note: the local test harness (`cf-proxy-test`) runs in Node, which has no `cloudflare:workers` module — it string-replaces that import with a stub `class DurableObject` before loading the worker.
+- DO model: **SQLite** (new model). Two hard requirements: (1) the free plan REQUIRES the `new_sqlite_classes` migration — the classic `new_classes` fails on free with `code 10097`; (2) the class MUST `extends DurableObject` (imported from `cloudflare:workers`) and call `super(ctx, env)` in the constructor — otherwise the DO does not support RPC and stub calls throw `does not support RPC` → 500. `ProxyStats` uses `this.ctx.storage.sql` (synchronous `exec(sql, ...bindings)`, `?` placeholders spread as args, `.toArray()` to read rows). Get the stub with `env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats'))` (`.get()` needs a `DurableObjectId`, not a raw string). Note: the local test harness (`cf-proxy-test`) runs in Node, which has no `cloudflare:workers` module — it string-replaces that import with a stub `class DurableObject` before loading the worker; the DO's SQL statements are validated separately against real SQLite via `node:sqlite` (`test-do-sql.mjs`).
 
 ### JS class contracts
 

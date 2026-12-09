@@ -512,48 +512,93 @@ function parseDockerPath(pathname, search) {
 // ============================================================
 
 /**
- * 单个全局 DO 实例维护 IP → 次数。采用新版 SQLite DO 模型（免费方案强制要求，
- * 对应 wrangler `new_sqlite_classes` 迁移；KV API 不可用）：表 ip_counts
- * (ip 主键, count)，increment 用 upsert，top 按 count 降序取前 N。
- * 计数经 ctx.waitUntil 异步进行，不阻塞代理主路径；DO 操作串行，无并发竞态。
- * sql.exec 为同步接口，绑定参数展开传递（? 占位），查询结果用 .toArray() 取行。
+ * 单个全局 DO 实例：按天（UTC）统计**当天所有**请求公网 IP 及次数，并累计
+ * 当日"账号归因"的 Docker Hub 拉取数（客户端未带凭据、由代理用注入账号完成
+ * 的 registry-1.docker.io 拉取——这部分消耗账号的官方每日配额）。
+ * SQLite 模型（免费方案：new_sqlite_classes + extends DurableObject）：
+ *   ip_daily(date, ip, country, city, region, requests)  每 IP 每天一行
+ *   day_totals(date, hub_pulls)                          每天账号拉取合计
+ * record() 单 RPC 完成两类 upsert；day() 供管理页读取某天全量数据，并在低频
+ * 读取处裁剪 7 天前的数据。计数经 ctx.waitUntil 异步，不阻塞代理主路径。
  */
 export class ProxyStats extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.ctx = ctx;
-    this.ctx.storage.sql.exec(
-      'CREATE TABLE IF NOT EXISTS ip_counts (ip TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0)'
-    );
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS ip_daily (
+        date TEXT NOT NULL,
+        ip TEXT NOT NULL,
+        country TEXT NOT NULL DEFAULT '',
+        city TEXT NOT NULL DEFAULT '',
+        region TEXT NOT NULL DEFAULT '',
+        requests INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (date, ip)
+      )`);
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS day_totals (
+        date TEXT PRIMARY KEY,
+        hub_pulls INTEGER NOT NULL DEFAULT 0
+      )`);
   }
 
-  async increment(ip) {
-    if (!ip || ip === 'unknown') return;
-    // upsert：新 IP 插入 1，已有则 +1；ip 为展开绑定参数（? 占位），杜绝注入
-    this.ctx.storage.sql.exec(
-      'INSERT INTO ip_counts (ip, count) VALUES (?, 1) ON CONFLICT(ip) DO UPDATE SET count = count + 1',
-      ip
-    );
-  }
-
-  async top(n = 10) {
+  /** 某 IP 当天请求 +1（upsert 并补全地理信息）；hubPull 为真时当天账号拉取合计 +1 */
+  async record(ip, date, country, city, region, hubPull) {
+    if (!ip || ip === 'unknown' || !date) return;
     const sql = this.ctx.storage.sql;
-    // 在低频的管理读取处收敛唯一 IP 增长：仅保留 Top 1000，再取前 N
-    sql.exec('DELETE FROM ip_counts WHERE ip NOT IN (SELECT ip FROM ip_counts ORDER BY count DESC LIMIT 1000)');
-    return sql.exec('SELECT ip, count FROM ip_counts ORDER BY count DESC, ip ASC LIMIT ?', n).toArray();
+    sql.exec(`
+      INSERT INTO ip_daily (date, ip, country, city, region, requests)
+      VALUES (?, ?, ?, ?, ?, 1)
+      ON CONFLICT(date, ip) DO UPDATE SET
+        requests = requests + 1,
+        country  = CASE WHEN excluded.country <> '' THEN excluded.country ELSE country END,
+        city     = CASE WHEN excluded.city <> '' THEN excluded.city ELSE city END,
+        region   = CASE WHEN excluded.region <> '' THEN excluded.region ELSE region END`,
+      date, ip, country || '', city || '', region || '');
+    if (hubPull) {
+      sql.exec(`
+        INSERT INTO day_totals (date, hub_pulls) VALUES (?, 1)
+        ON CONFLICT(date) DO UPDATE SET hub_pulls = hub_pulls + 1`,
+        date);
+    }
+  }
+
+  /** 某天全量：{ date, ips:[{ip,country,city,region,requests}], hubPulls }；顺带裁剪 7 天前数据 */
+  async day(date) {
+    const sql = this.ctx.storage.sql;
+    const cutoff = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+    sql.exec('DELETE FROM ip_daily WHERE date < ?', cutoff);
+    sql.exec('DELETE FROM day_totals WHERE date < ?', cutoff);
+    const ips = sql.exec(
+      'SELECT ip, country, city, region, requests FROM ip_daily WHERE date = ? ORDER BY requests DESC, ip ASC',
+      date).toArray();
+    const totals = sql.exec('SELECT hub_pulls FROM day_totals WHERE date = ?', date).toArray();
+    return { date, ips, hubPulls: totals.length ? totals[0].hub_pulls : 0 };
   }
 
   async reset() {
-    this.ctx.storage.sql.exec('DELETE FROM ip_counts');
+    const sql = this.ctx.storage.sql;
+    sql.exec('DELETE FROM ip_daily');
+    sql.exec('DELETE FROM day_totals');
   }
 }
 
-/** 代理命中异步计数（不阻塞响应）；DO 未绑定或取不到 IP 时静默跳过 */
-function recordProxyHit(request, env, ctx) {
+/**
+ * 代理命中异步计数（不阻塞响应）；DO 未绑定或取不到 IP 时静默跳过。
+ * hubPull：本次命中是否为"账号归因"的 Docker Hub 拉取（客户端未带凭据、
+ * 由代理注入账号完成），用于当日配额消耗合计。
+ */
+function recordProxyHit(request, env, ctx, hubPull = false) {
   const ip = request.headers.get('CF-Connecting-IP') || request.cf?.connectingIP;
   if (!ip || ip === 'unknown' || !env.PROXY_STATS) return;
+  const cf = request.cf || {};
+  // Cloudflare 原生免费地理信息：country/city/region；country 兜底 CF-IPCountry 头
+  const country = cf.country || request.headers.get('CF-IPCountry') || '';
+  const date = new Date().toISOString().slice(0, 10); // UTC 日分桶，与官方限速口径一致
   try {
-    ctx.waitUntil(env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats')).increment(ip).catch(() => {}));
+    ctx.waitUntil(env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats'))
+      .record(ip, date, country, cf.city || '', cf.region || '', !!hubPull)
+      .catch(() => {}));
   } catch (_) { /* 统计失败绝不影响代理主流程 */ }
 }
 
@@ -579,7 +624,7 @@ export default {
       return new Response('Forbidden\n', { status: 403 });
     }
 
-    // —— 私有管理页数据端点：Top 10 IP 及次数（需 STATS_TOKEN，失败返回 404 不暴露存在）——
+    // —— 私有管理页数据端点：当天（UTC）所有请求公网 IP + 账号 Hub 拉取合计（需 STATS_TOKEN，失败返回 404 不暴露存在）——
     if (pathname === '/api/stats') {
       const token = request.headers.get('X-Stats-Token') || url.searchParams.get('token') || '';
       if (!env.STATS_TOKEN || token !== env.STATS_TOKEN) {
@@ -590,8 +635,12 @@ export default {
           status: 503, headers: { 'Content-Type': 'application/json' },
         });
       }
-      const top = await env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats')).top(10);
-      return new Response(JSON.stringify({ top }), {
+      const date = new Date().toISOString().slice(0, 10);
+      // 每日配额上限（DOCKER_DAILY_QUOTA，可选）：未设置/非法时 quota=0，前端隐藏进度条
+      const quotaRaw = Number(env.DOCKER_DAILY_QUOTA);
+      const quota = Number.isFinite(quotaRaw) && quotaRaw > 0 ? Math.floor(quotaRaw) : 0;
+      const data = await env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats')).day(date);
+      return new Response(JSON.stringify({ date, quota, ips: data.ips, hubPulls: data.hubPulls }), {
         headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
       });
     }
@@ -627,7 +676,13 @@ export default {
     // —— Docker 路径 ——
     const docker = parseDockerPath(pathname, search);
     if (docker) {
-      recordProxyHit(request, env, ctx);
+      // 账号归因的 Hub 拉取：已注入账号 + 客户端未带凭据（由代理注入账号完成）
+      // 且目标为 Docker Hub——这部分消耗账号的每日配额，计入进度条分子；
+      // 未注入账号时拉取为匿名（不占账号配额），不计入
+      const hubPull = !!injectedAuth
+        && !request.headers.has('Authorization')
+        && new URL(docker.targetUrl).hostname === 'registry-1.docker.io';
+      recordProxyHit(request, env, ctx, hubPull);
       return serveCached(request, ctx, docker.targetUrl, docker.isDocker, injectedAuth);
     }
 

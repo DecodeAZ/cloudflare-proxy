@@ -6,11 +6,11 @@
   <meta name="robots" content="noindex, nofollow">
   <title>请求统计 · 私有管理页</title>
   <style>
-    :root { --bg:#0F172A; --card:#1E293B; --border:#334155; --text:#F8FAFC; --muted:#94A3B8; --accent:#22C55E; --accent-hover:#16A34A; }
+    :root { --bg:#0F172A; --card:#1E293B; --border:#334155; --text:#F8FAFC; --muted:#94A3B8; --accent:#22C55E; --accent-hover:#16A34A; --warn:#f59e0b; --hot:#ef4444; }
     * { box-sizing:border-box; margin:0; padding:0; }
     body { background:var(--bg); color:var(--text); min-height:100vh; padding:2rem 1rem;
       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif; }
-    .wrap { max-width:720px; margin:0 auto; }
+    .wrap { max-width:860px; margin:0 auto; }
     h1 { font-size:1.5rem; margin-bottom:.25rem; }
     .sub { color:var(--muted); font-size:.875rem; margin-bottom:1.5rem; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:.75rem; padding:1.25rem; margin-bottom:1rem; }
@@ -24,13 +24,26 @@
     button:hover { background:var(--accent-hover); }
     button.ghost { background:transparent; border:1px solid var(--border); color:var(--muted); }
     button.ghost:hover { color:var(--text); border-color:var(--muted); background:transparent; }
+    .qhead { display:flex; justify-content:space-between; align-items:baseline; gap:1rem; flex-wrap:wrap; margin-bottom:.6rem; }
+    .qtitle { font-size:.95rem; font-weight:600; }
+    .qnums { font-size:.85rem; color:var(--muted); font-variant-numeric:tabular-nums; }
+    .qtrack { background:var(--bg); border:1px solid var(--border); border-radius:.5rem; height:1.1rem; overflow:hidden; }
+    .qfill { height:100%; background:var(--accent); transition:width .4s ease; }
+    .qfill.warn { background:var(--warn); }
+    .qfill.hot { background:var(--hot); }
+    .qfoot { display:flex; justify-content:space-between; gap:1rem; margin-top:.5rem; font-size:.8rem; color:var(--muted); }
+    .qfoot .remain { color:var(--text); font-weight:600; }
+    .date { color:var(--muted); font-size:.8rem; margin-bottom:.75rem; }
+    .toolbar { display:flex; gap:.5rem; align-items:center; margin-bottom:.75rem; flex-wrap:wrap; }
+    .toolbar input { flex:1; }
+    .count { font-size:.8rem; color:var(--muted); white-space:nowrap; }
+    .tablewrap { max-height:60vh; overflow:auto; border:1px solid var(--border); border-radius:.5rem; }
     table { width:100%; border-collapse:collapse; font-size:.9rem; }
     th,td { text-align:left; padding:.5rem .6rem; border-bottom:1px solid var(--border); }
-    th { color:var(--muted); font-weight:600; font-size:.75rem; text-transform:uppercase; letter-spacing:.03em; }
+    thead th { position:sticky; top:0; background:var(--card); color:var(--muted); font-weight:600;
+      font-size:.75rem; text-transform:uppercase; letter-spacing:.03em; z-index:1; }
     td.num { text-align:right; font-variant-numeric:tabular-nums; }
-    td.rank { color:var(--muted); width:2.5rem; }
-    td.barcell { width:38%; }
-    .bar { height:.4rem; background:var(--accent); border-radius:.2rem; opacity:.75; min-width:2px; }
+    td.rank { color:var(--muted); width:3rem; }
     .empty { color:var(--muted); font-size:.9rem; }
     .err { color:#f87171; font-size:.875rem; margin-top:.75rem; }
     .hint { color:var(--muted); font-size:.75rem; margin-top:.75rem; line-height:1.6; }
@@ -42,7 +55,7 @@
 <body>
   <div class="wrap">
     <h1>请求统计</h1>
-    <p class="sub">私有管理页 · Top 10 客户端公网 IP 及请求次数</p>
+    <p class="sub">私有管理页 · 当天全部请求公网 IP + 账号配额余量</p>
 
     <div class="card">
       <label for="token">访问口令（部署时设置的 <code>STATS_TOKEN</code>）</label>
@@ -57,13 +70,33 @@
       </p>
     </div>
 
+    <div class="card" id="quotaCard" style="display:none">
+      <div class="qhead">
+        <span class="qtitle">账号 Docker Hub 拉取配额（当天）</span>
+        <span class="qnums" id="qNums"></span>
+      </div>
+      <div class="qtrack" id="qTrack"><div class="qfill" id="qFill" style="width:0%"></div></div>
+      <div class="qfoot">
+        <span id="qPct"></span>
+        <span class="remain" id="qRemain"></span>
+      </div>
+      <p class="hint" id="qHint" style="display:none"></p>
+    </div>
+
     <div class="card">
-      <table>
-        <thead>
-          <tr><th class="rank">#</th><th>公网 IP</th><th class="num">次数</th><th class="barcell">占比</th></tr>
-        </thead>
-        <tbody id="rows"><tr><td colspan="4" class="empty">尚未加载</td></tr></tbody>
-      </table>
+      <div class="date" id="dateLine"></div>
+      <div class="toolbar">
+        <input id="q" type="search" placeholder="按 IP / 归属地过滤…" autocomplete="off" spellcheck="false">
+        <span class="count" id="count"></span>
+      </div>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr><th class="rank">#</th><th>公网 IP</th><th>归属地</th><th class="num">请求次数</th></tr>
+          </thead>
+          <tbody id="rows"><tr><td colspan="4" class="empty">尚未加载</td></tr></tbody>
+        </table>
+      </div>
       <p class="err" id="err" style="display:none"></p>
     </div>
   </div>
@@ -74,6 +107,11 @@
       var tokenEl = document.getElementById('token');
       var rowsEl = document.getElementById('rows');
       var errEl = document.getElementById('err');
+      var qEl = document.getElementById('q');
+      var countEl = document.getElementById('count');
+      var dateEl = document.getElementById('dateLine');
+      var quotaCard = document.getElementById('quotaCard');
+      var lastData = null;
 
       // 恢复上次口令并自动加载
       var saved = null;
@@ -86,8 +124,13 @@
         try { sessionStorage.removeItem(KEY); } catch (_) {}
         tokenEl.value = '';
         rowsEl.innerHTML = '<tr><td colspan="4" class="empty">已清除本地口令</td></tr>';
+        quotaCard.style.display = 'none';
+        dateEl.textContent = '';
+        countEl.textContent = '';
+        lastData = null;
         hideErr();
       });
+      qEl.addEventListener('input', function () { if (lastData) renderRows(lastData); });
 
       function load() {
         var t = tokenEl.value.trim();
@@ -101,20 +144,81 @@
             if (!r.ok) throw new Error('请求失败：HTTP ' + r.status);
             return r.json();
           })
-          .then(function (data) { render((data && data.top) || []); })
+          .then(function (data) { render(data); })
           .catch(function (e) { showErr(e.message); });
       }
 
-      function render(rows) {
-        if (!rows.length) { rowsEl.innerHTML = '<tr><td colspan="4" class="empty">暂无数据（还没有代理请求被计数）</td></tr>'; return; }
-        var max = rows[0].count || 1;
-        rowsEl.innerHTML = rows.map(function (r, i) {
-          var pct = Math.max(2, Math.round((r.count / max) * 100));
+      function render(data) {
+        lastData = data;
+        dateEl.textContent = '统计日期：' + (data.date || '?') + '（UTC）· 当天全部请求公网 IP';
+        renderQuota(data);
+        renderRows(data);
+      }
+
+      function renderQuota(data) {
+        var pulls = Number(data.hubPulls || 0);
+        var quota = Number(data.quota || 0);
+        quotaCard.style.display = '';
+        var fill = document.getElementById('qFill');
+        var track = document.getElementById('qTrack');
+        var hint = document.getElementById('qHint');
+        if (quota > 0) {
+          track.style.display = '';
+          hint.style.display = 'none';
+          var pct = Math.min(100, Math.round((pulls / quota) * 100));
+          var remain = Math.max(0, quota - pulls);
+          document.getElementById('qNums').textContent = pulls + ' / ' + quota;
+          fill.style.width = pct + '%';
+          fill.className = 'qfill' + (pct >= 90 ? ' hot' : (pct >= 70 ? ' warn' : ''));
+          document.getElementById('qPct').textContent = '已用 ' + pct + '%';
+          document.getElementById('qRemain').textContent = '余量 ' + remain;
+        } else {
+          // 未设置 DOCKER_DAILY_QUOTA：只显示账号归因拉取数，不显示进度条
+          track.style.display = 'none';
+          document.getElementById('qNums').textContent = '';
+          document.getElementById('qPct').textContent = '账号归因 Hub 拉取（当天）：' + pulls;
+          document.getElementById('qRemain').textContent = '';
+          hint.textContent = '未设置 DOCKER_DAILY_QUOTA（每日限额），不显示余量进度条；设置后自动出现。';
+          hint.style.display = '';
+        }
+      }
+
+      function flag(cc) {
+        if (!cc || cc.length !== 2) return '';
+        var up = cc.toUpperCase();
+        if (up < 'AA' || up > 'ZZ') return '';
+        return String.fromCodePoint(up.charCodeAt(0) - 65 + 0x1F1E6, up.charCodeAt(1) - 65 + 0x1F1E6);
+      }
+      function locText(r) {
+        var main = r.city || r.region || '';
+        var cc = (r.country || '').toUpperCase();
+        var s = main + (main && cc ? ' · ' : '') + cc;
+        return (flag(cc) ? flag(cc) + ' ' : '') + (s || '—');
+      }
+
+      function renderRows(data) {
+        var rows = (data && data.ips) || [];
+        var filter = (qEl.value || '').trim().toLowerCase();
+        var shown = rows.filter(function (r) {
+          if (!filter) return true;
+          return String(r.ip || '').toLowerCase().indexOf(filter) >= 0
+              || locText(r).toLowerCase().indexOf(filter) >= 0;
+        });
+        countEl.textContent = shown.length + ' / ' + rows.length + ' 个 IP';
+        if (!rows.length) {
+          rowsEl.innerHTML = '<tr><td colspan="4" class="empty">暂无数据（当天还没有代理请求被计数）</td></tr>';
+          return;
+        }
+        if (!shown.length) {
+          rowsEl.innerHTML = '<tr><td colspan="4" class="empty">无匹配 IP</td></tr>';
+          return;
+        }
+        rowsEl.innerHTML = shown.map(function (r, i) {
           return '<tr>' +
             '<td class="rank">' + (i + 1) + '</td>' +
             '<td class="mono">' + esc(r.ip) + '</td>' +
-            '<td class="num">' + Number(r.count).toLocaleString() + '</td>' +
-            '<td class="barcell"><div class="bar" style="width:' + pct + '%"></div></td>' +
+            '<td>' + esc(locText(r)) + '</td>' +
+            '<td class="num">' + Number(r.requests).toLocaleString() + '</td>' +
             '</tr>';
         }).join('');
       }
@@ -125,7 +229,7 @@
       }
       function hideErr() { errEl.style.display = 'none'; errEl.textContent = ''; }
       function esc(s) {
-        return String(s).replace(/[&<>"]/g, function (c) {
+        return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
           return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
         });
       }
