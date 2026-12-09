@@ -1,6 +1,9 @@
 # Wrangler 本地状态
 .wrangler/
 
+# 安全扫描工具产物
+.mimosa/
+
 # 调试临时文件
 *.tmp
 *.log

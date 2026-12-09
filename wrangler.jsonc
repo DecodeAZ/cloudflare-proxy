@@ -7,5 +7,16 @@
   "assets": {
     "directory": "./",
     "binding": "ASSETS"
-  }
+  },
+  // Durable Object：全局请求计数（供私有管理页 /stats 的 Top 10 IP 使用）
+  // 经典模型（constructor(state,env) + state.storage + migrations）；
+  // 若部署时 wrangler 要求新的 exports/SQLite 模型，按报错调整此处与 _worker.js 的 ProxyStats
+  "durable_objects": {
+    "bindings": [
+      { "name": "PROXY_STATS", "class_name": "ProxyStats" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_classes": ["ProxyStats"] }
+  ]
 }

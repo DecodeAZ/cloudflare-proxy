@@ -37,9 +37,10 @@ Cloudflare Pages auto-detects `_worker.js` in the repo root. Routing logic:
 | Request path | Behavior |
 |---|---|
 | `OPTIONS *` | Return 204 CORS preflight |
+| `/v2/auth` | Docker Hub token endpoint (401 challenge realm points here) |
+| `/v2/<registry>/...` | daemon-style third-party registry pull (`docker pull domain/ghcr.io/owner/img` sends `/v2/ghcr.io/owner/img/...`); first name segment matched against `DOCKER_REGISTRIES` |
 | `/v2/...` | Proxy to Docker Hub Registry API (`registry-1.docker.io`) |
-| `/<image>` or `/<user>/<img>` | Docker pull path → parse & proxy to registry |
-| `/<registry>/<path>` | If first segment is known registry (ghcr.io, quay.io, etc), proxy |
+| `/<registry>/<path>` | If first segment is known registry (ghcr.io, quay.io, etc), proxy (manual/curl form, no `/v2/` prefix) |
 | `/https://...` or `/http://...` | Strip leading `/`, proxy to target URL |
 | Everything else | `env.ASSETS.fetch(request)` — serve static file |
 
@@ -48,6 +49,35 @@ Key features:
 - **S3 redirect re-proxy**: intercepts 302/307 from AWS S3/CDN, re-proxies through Worker (critical for China access)
 - **S3 header patching**: auto-adds `x-amz-content-sha256` + `x-amz-date` for S3 requests
 - **Allowed hosts**: `ALLOWED_HOSTS` array controls which upstreams can be proxied |
+
+### Docker credential injection (optional)
+
+Set these secrets on the Worker (Cloudflare dashboard → Settings → Variables and Secrets, or `wrangler secret put`) so anonymous pulls use one Docker Hub account's quota instead of the shared egress IP's anonymous limit:
+
+| Env var | Purpose |
+|---|---|
+| `DOCKER_USERNAME` | Docker Hub username |
+| `DOCKER_PASSWORD` | Docker Hub password |
+
+- Auth priority: client's own Basic (`docker login`) > injected account > anonymous.
+- Opt-in: unset ⇒ behavior identical to before (anonymous pulls).
+- Credentials are read only from `env`; no credential literals anywhere in source.
+- The token realm (from upstream 401 `WWW-Authenticate`) is SSRF-validated against `ALLOWED_TOKEN_HOSTS`: only http/https and known Docker registry/auth domains are allowed.
+
+### Request statistics (optional, private)
+
+A Durable Object (`ProxyStats`, bound as `PROXY_STATS`) counts requests per client public IP so a private admin page can show the Top 10 by volume.
+
+| Piece | Where | Notes |
+|---|---|---|
+| `ProxyStats` DO class | `_worker.js` | Single global instance (`global-stats`); stores IP→count in DO storage |
+| Counting | `recordProxyHit()` | `ctx.waitUntil` on Docker + generic-proxy branches only (not static/`/api/stats`); reads `CF-Connecting-IP` |
+| `/api/stats` | Worker route | Returns `{top:[{ip,count}]}`; gated by `STATS_TOKEN` secret (header `X-Stats-Token` or `?token=`); 404 if wrong |
+| `/stats` page | `stats.html` | Private admin UI; NOT linked in nav; token kept in `sessionStorage`, sent as a header |
+| `STATS_TOKEN` | secret | Set via `wrangler secret put STATS_TOKEN` or dashboard; required for `/api/stats` |
+
+- Privacy: raw client IPs appear only on the private page behind `STATS_TOKEN`; the page shell is public but carries no data without a valid token.
+- DO model: classic (`constructor(state, env)` + `this.state.storage` + `migrations`). If your wrangler requires the newer `exports`/SQLite model, adjust `ProxyStats` and the `durable_objects`/`migrations` config accordingly.
 
 ### JS class contracts
 

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>请求统计 · 私有管理页</title>
+  <style>
+    :root { --bg:#0F172A; --card:#1E293B; --border:#334155; --text:#F8FAFC; --muted:#94A3B8; --accent:#22C55E; --accent-hover:#16A34A; }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { background:var(--bg); color:var(--text); min-height:100vh; padding:2rem 1rem;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif; }
+    .wrap { max-width:720px; margin:0 auto; }
+    h1 { font-size:1.5rem; margin-bottom:.25rem; }
+    .sub { color:var(--muted); font-size:.875rem; margin-bottom:1.5rem; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:.75rem; padding:1.25rem; margin-bottom:1rem; }
+    label { display:block; font-size:.8rem; color:var(--muted); margin-bottom:.4rem; }
+    .row { display:flex; gap:.5rem; }
+    input { flex:1; min-width:0; background:var(--bg); border:1px solid var(--border); color:var(--text);
+      border-radius:.5rem; padding:.6rem .75rem; font-size:.9rem; }
+    input:focus { outline:none; border-color:var(--accent); }
+    button { background:var(--accent); color:#052e16; border:none; border-radius:.5rem; padding:.6rem 1rem;
+      font-weight:600; cursor:pointer; font-size:.9rem; white-space:nowrap; }
+    button:hover { background:var(--accent-hover); }
+    button.ghost { background:transparent; border:1px solid var(--border); color:var(--muted); }
+    button.ghost:hover { color:var(--text); border-color:var(--muted); background:transparent; }
+    table { width:100%; border-collapse:collapse; font-size:.9rem; }
+    th,td { text-align:left; padding:.5rem .6rem; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-weight:600; font-size:.75rem; text-transform:uppercase; letter-spacing:.03em; }
+    td.num { text-align:right; font-variant-numeric:tabular-nums; }
+    td.rank { color:var(--muted); width:2.5rem; }
+    td.barcell { width:38%; }
+    .bar { height:.4rem; background:var(--accent); border-radius:.2rem; opacity:.75; min-width:2px; }
+    .empty { color:var(--muted); font-size:.9rem; }
+    .err { color:#f87171; font-size:.875rem; margin-top:.75rem; }
+    .hint { color:var(--muted); font-size:.75rem; margin-top:.75rem; line-height:1.6; }
+    code { background:var(--bg); padding:.1rem .35rem; border-radius:.25rem; font-size:.9em;
+      font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .mono { font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>请求统计</h1>
+    <p class="sub">私有管理页 · Top 10 客户端公网 IP 及请求次数</p>
+
+    <div class="card">
+      <label for="token">访问口令（部署时设置的 <code>STATS_TOKEN</code>）</label>
+      <div class="row">
+        <input id="token" type="password" placeholder="输入口令后加载" autocomplete="off" spellcheck="false">
+        <button id="load" type="button">加载</button>
+        <button id="clear" type="button" class="ghost">清除</button>
+      </div>
+      <p class="hint">
+        口令仅保存在本浏览器 <code>sessionStorage</code>，经 <code>X-Stats-Token</code> 请求头发送，不进入 URL / 日志。
+        本页不挂在公开导航；数据端点 <code>/api/stats</code> 无正确口令时返回 404。
+      </p>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr><th class="rank">#</th><th>公网 IP</th><th class="num">次数</th><th class="barcell">占比</th></tr>
+        </thead>
+        <tbody id="rows"><tr><td colspan="4" class="empty">尚未加载</td></tr></tbody>
+      </table>
+      <p class="err" id="err" style="display:none"></p>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var KEY = 'cf_proxy_stats_token';
+      var tokenEl = document.getElementById('token');
+      var rowsEl = document.getElementById('rows');
+      var errEl = document.getElementById('err');
+
+      // 恢复上次口令并自动加载
+      var saved = null;
+      try { saved = sessionStorage.getItem(KEY); } catch (_) {}
+      if (saved) { tokenEl.value = saved; load(); }
+
+      document.getElementById('load').addEventListener('click', load);
+      tokenEl.addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
+      document.getElementById('clear').addEventListener('click', function () {
+        try { sessionStorage.removeItem(KEY); } catch (_) {}
+        tokenEl.value = '';
+        rowsEl.innerHTML = '<tr><td colspan="4" class="empty">已清除本地口令</td></tr>';
+        hideErr();
+      });
+
+      function load() {
+        var t = tokenEl.value.trim();
+        if (!t) { showErr('请输入口令'); return; }
+        try { sessionStorage.setItem(KEY, t); } catch (_) {}
+        hideErr();
+        rowsEl.innerHTML = '<tr><td colspan="4" class="empty">加载中…</td></tr>';
+        fetch('/api/stats', { headers: { 'X-Stats-Token': t }, cache: 'no-store' })
+          .then(function (r) {
+            if (r.status === 404) throw new Error('口令无效，或端点未启用（未设置 STATS_TOKEN / 未绑定 DO）');
+            if (!r.ok) throw new Error('请求失败：HTTP ' + r.status);
+            return r.json();
+          })
+          .then(function (data) { render((data && data.top) || []); })
+          .catch(function (e) { showErr(e.message); });
+      }
+
+      function render(rows) {
+        if (!rows.length) { rowsEl.innerHTML = '<tr><td colspan="4" class="empty">暂无数据（还没有代理请求被计数）</td></tr>'; return; }
+        var max = rows[0].count || 1;
+        rowsEl.innerHTML = rows.map(function (r, i) {
+          var pct = Math.max(2, Math.round((r.count / max) * 100));
+          return '<tr>' +
+            '<td class="rank">' + (i + 1) + '</td>' +
+            '<td class="mono">' + esc(r.ip) + '</td>' +
+            '<td class="num">' + Number(r.count).toLocaleString() + '</td>' +
+            '<td class="barcell"><div class="bar" style="width:' + pct + '%"></div></td>' +
+            '</tr>';
+        }).join('');
+      }
+
+      function showErr(m) {
+        rowsEl.innerHTML = '<tr><td colspan="4" class="empty">—</td></tr>';
+        errEl.textContent = m; errEl.style.display = 'block';
+      }
+      function hideErr() { errEl.style.display = 'none'; errEl.textContent = ''; }
+      function esc(s) {
+        return String(s).replace(/[&<>"]/g, function (c) {
+          return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

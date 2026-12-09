@@ -3,9 +3,11 @@
  *
  * 路由规则：
  *   OPTIONS *                  → CORS 预检
+ *   /v2/auth                   → Docker Hub 认证 token 端点
+ *   /v2/ghcr.io/... 等          → daemon 风格第三方 registry（名称首段识别）
  *   /v2/...                    → Docker Registry → registry-1.docker.io
  *   /https://... /http://...   → 通用 URL 代理（git clone / wget）
- *   /<image> 或 /<user>/<img>  → Docker pull（docker pull 本域名时）
+ *   /<registry>/<path>         → 第三方 registry 手动路径（无 /v2/ 前缀）
  *   其他路径                     → Pages 静态资源
  */
 
@@ -49,6 +51,37 @@ const MAX_REDIRECTS = 5;
 
 function isAmazonS3(url) {
   try { return new URL(url).hostname.includes('amazonaws.com'); } catch { return false; }
+}
+
+/**
+ * SSRF 防护：判断主机是否为内网/私有/环回/保留地址。
+ * 用于服务端发请求前的兜底拦截——即使目标来自重定向或响应头注入，
+ * 也绝不放行内网地址。公网域名 / 公网 IP 返回 false。
+ */
+function isInternalHost(rawHost) {
+  const host = String(rawHost || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost')
+      || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  if (host.includes('%')) return true; // IPv6 带 zone 标识
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    // IPv4 字面量：环回 / 私有 / 链路本地 / CGNAT / 组播及保留
+    const [a, b] = host.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (host.includes(':')) {
+    // IPv6 字面量：环回 / 未指定 / 链路本地(fe80::) / ULA(fc00::/7)
+    if (host === '::1' || host === '::') return true;
+    if (host.startsWith('fe80') || host.startsWith('fc') || host.startsWith('fd')) return true;
+    return false;
+  }
+  return false;
 }
 
 function getAmzDate() {
@@ -156,14 +189,18 @@ function withCache(resp, url) {
  * 不依赖控制台 Cache Rules（命中后完全不再回源）。
  * 仅缓存 GET、无 Range 头、且 cacheControlFor 判定可缓存的 URL。
  */
-async function serveCached(request, ctx, targetUrl, isDocker) {
+async function serveCached(request, ctx, targetUrl, isDocker, injectedAuth) {
   const cc = cacheControlFor(targetUrl);
   const useCache = !!cc && request.method === 'GET' && !request.headers.has('Range');
-  if (!useCache) return proxyWithAuth(targetUrl, request, isDocker);
+  if (!useCache) return proxyWithAuth(targetUrl, request, isDocker, 0, injectedAuth);
 
   const cache = caches.default;
-  // 缓存键只按 URL（内容按 sha256/tag 寻址，与请求头无关）
-  const key = new Request(request.url, { method: 'GET' });
+  // 缓存键按 URL + 客户端可接受编码：上游按 Accept-Encoding 返回 gzip 与否
+  // 不同，不区分编码会把 gzip 响应投喂给不带编码头的客户端（curl/wget 解不开）
+  const enc = request.headers.get('accept-encoding') || 'none';
+  const keyUrl = new URL(request.url);
+  keyUrl.searchParams.set('__ae', enc);
+  const key = new Request(keyUrl, { method: 'GET' });
 
   const hit = await cache.match(key);
   if (hit) {
@@ -172,11 +209,12 @@ async function serveCached(request, ctx, targetUrl, isDocker) {
     return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers: h });
   }
 
-  const resp = await proxyWithAuth(targetUrl, request, isDocker);
+  const resp = await proxyWithAuth(targetUrl, request, isDocker, 0, injectedAuth);
   if (resp.status === 200) {
     const forCache = resp.clone();
     forCache.headers.set('X-CF-Worker-Cache', 'HIT'); // 存入副本带标记，便于观测命中
-    ctx.waitUntil(cache.put(key, forCache));
+    // caches.default 对 Vary:*、206 等会异步抛错；缓存失败不影响正常响应
+    ctx.waitUntil(cache.put(key, forCache).catch(() => {}));
     resp.headers.set('X-CF-Worker-Cache', 'MISS');
   }
   return resp;
@@ -198,21 +236,65 @@ function isBlockedPath(pathname) {
 // Docker Auth Token
 // ============================================================
 
+/**
+ * 从 env 注入的 Docker Hub 账号构造 Basic 认证头（控制台 Variables/Secrets 设置）。
+ * 只从 env 读取，源码不写任何凭据字面量；未配置时返回 null（保持匿名行为，opt-in）。
+ */
+function buildDockerBasicAuth(env) {
+  const user = env?.DOCKER_USERNAME;
+  const pass = env?.DOCKER_PASSWORD;
+  if (!user || !pass) return null;
+  // UTF-8 安全 base64：btoa 仅支持 Latin-1，先按字节编码
+  const bytes = new TextEncoder().encode(`${user}:${pass}`);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return 'Basic ' + btoa(bin);
+}
+
+/**
+ * 取 token 的凭据优先级：客户端自带 Basic（docker login）> env 注入账号 > 匿名。
+ * 只认 Basic——Bearer 无法用来换新 token。
+ */
+function resolveDockerAuth(request, injectedAuth) {
+  const clientAuth = request?.headers.get('Authorization');
+  if (clientAuth && /^Basic /i.test(clientAuth)) return clientAuth;
+  return injectedAuth || null;
+}
+
+// token 端点主机白名单：Docker Hub 认证服务器 + 各受支持 registry 自身的 token 端点。
+// realm 来自上游 401 响应头（不可信数据），用白名单而非黑名单，杜绝 SSRF 打内网。
+const ALLOWED_TOKEN_HOSTS = new Set([
+  'auth.docker.io',
+  ...DOCKER_REGISTRIES, // registry-1.docker.io / ghcr.io / quay.io / gcr.io / k8s.gcr.io / registry.k8s.io / docker.cloudsmith.io
+]);
+
 /** 解析 WWW-Authenticate 并拿 token（各属性独立解析，不依赖顺序） */
-async function fetchDockerToken(wwwAuth, request) {
+async function fetchDockerToken(wwwAuth, request, injectedAuth) {
   const realm = wwwAuth.match(/realm="([^"]+)"/)?.[1];
   if (!realm) return null;
+
+  let tokenUrl;
+  try { tokenUrl = new URL(realm); } catch { return null; }
+
+  // SSRF 防护——对即将 fetch 的目标内联校验：realm 来自上游 401 响应头（不可信），
+  // 仅放行 http/https 且主机命中已知 Docker registry/认证域白名单 ALLOWED_TOKEN_HOSTS；
+  // 其余（内网/私有/环回/未列域名）一律拒绝，杜绝被引导访问内网。
+  const host = tokenUrl.hostname.toLowerCase();
+  if ((tokenUrl.protocol !== 'http:' && tokenUrl.protocol !== 'https:')
+      || isInternalHost(host)
+      || !ALLOWED_TOKEN_HOSTS.has(host)) {
+    return null;
+  }
+
   const service = wwwAuth.match(/service="([^"]*)"/)?.[1] || 'registry.docker.io';
   const scope = wwwAuth.match(/scope="([^"]*)"/)?.[1] || '';
-
-  const tokenUrl = new URL(realm);
   tokenUrl.searchParams.set('service', service);
   if (scope) tokenUrl.searchParams.set('scope', scope);
 
-  // 透传客户端 Basic 凭据（docker login 本域名后），让用户用自己的 Docker Hub 配额
+  // 凭据优先级：客户端自带 Basic > env 注入账号 > 匿名
   const headers = { Accept: 'application/json' };
-  const auth = request?.headers.get('Authorization');
-  if (auth && /^Basic /i.test(auth)) headers.Authorization = auth;
+  const auth = resolveDockerAuth(request, injectedAuth);
+  if (auth) headers.Authorization = auth;
 
   try {
     const res = await fetch(tokenUrl.href, { headers });
@@ -256,9 +338,28 @@ function rewriteAuthChallenge(resp, request) {
 // 核心代理（带 token 重试 + S3 重定向反代）
 // ============================================================
 
-async function proxyWithAuth(targetUrl, request, isDocker, redirectCount = 0) {
+async function proxyWithAuth(targetUrl, request, isDocker, redirectCount = 0, injectedAuth = null) {
   if (redirectCount > MAX_REDIRECTS) {
     return new Response('Too many redirects', { status: 508 });
+  }
+
+  // SSRF 防护：首跳（redirectCount===0）目标必须落在允许主机白名单内；
+  // 所有目标（含重定向递归）一律拒绝内网/私有/环回/保留地址。
+  let targetHost;
+  try { targetHost = new URL(targetUrl).hostname.toLowerCase(); } catch (_) {
+    return new Response('Bad target', { status: 400 });
+  }
+  if (isInternalHost(targetHost)
+      || (redirectCount === 0 && !ALLOWED_HOSTS.includes(targetHost))) {
+    return new Response('Forbidden', { status: 403 });
+  }
+
+  // 带 body 的请求体只能消费一次：入口处克隆一份，
+  // 供 401 token 重试与重定向跳转发使用（docker push 等场景）。
+  // 递归重定向时原始 body 可能已被消费，clone 会抛错，降级为不带 body
+  let resend = null;
+  if (request.body && request.method !== 'GET' && request.method !== 'HEAD') {
+    try { resend = request.clone(); } catch (_) { /* body 已消费 */ }
   }
 
   const headers = buildReqHeaders(request, targetUrl);
@@ -273,33 +374,44 @@ async function proxyWithAuth(targetUrl, request, isDocker, redirectCount = 0) {
   // ===== Docker 401 → 拿 token 重试 =====
   if (isDocker && upstream.status === 401) {
     const wwwAuth = upstream.headers.get('WWW-Authenticate');
-    if (wwwAuth) {
-      const token = await fetchDockerToken(wwwAuth, request);
-      if (token) {
-        const authHeaders = buildReqHeaders(request, targetUrl);
-        authHeaders.set('Authorization', `Bearer ${token}`);
-        const retry = await fetch(targetUrl, {
-          method: request.method,
-          headers: authHeaders,
-          body: request.body,
-          redirect: 'manual',
-        });
-        // 重试仍 401：改写挑战 realm 走本代理，避免客户端直连认证服务器
-        if (retry.status === 401) return rewriteAuthChallenge(wrapResponse(retry), request);
-        // 匿名配额耗尽（429）：返回 401 挑战，促使客户端带登录凭据重试，
-        // 避免 daemon 静默回退到被墙的 registry-1.docker.io
-        if (retry.status === 429 && !request.headers.has('Authorization')) {
-          return rewriteAuthChallenge(wrapResponse(upstream), request);
-        }
-        return retry;
+    const token = wwwAuth ? await fetchDockerToken(wwwAuth, request, injectedAuth) : null;
+    if (token) {
+      const authHeaders = buildReqHeaders(request, targetUrl);
+      authHeaders.set('Authorization', `Bearer ${token}`);
+      const retry = await fetch(targetUrl, {
+        method: request.method,
+        headers: authHeaders,
+        body: resend ? resend.body : null,
+        redirect: 'manual',
+      });
+      // 重试仍 401：改写挑战 realm 走本代理，避免客户端直连认证服务器
+      if (retry.status === 401) return rewriteAuthChallenge(wrapResponse(retry), request);
+      // 匿名配额耗尽（429）：返回 401 挑战，促使客户端带登录凭据重试，
+      // 避免 daemon 静默回退到被墙的 registry-1.docker.io（仅 Docker Hub 有匿名限流）
+      if (retry.status === 429 && !request.headers.has('Authorization')
+          && new URL(targetUrl).hostname === 'registry-1.docker.io') {
+        return rewriteAuthChallenge(wrapResponse(upstream), request);
       }
+      // 重试结果必须走与首次响应相同的重定向/缓存处理：
+      // 否则 blob 请求 307 到 S3/CDN 的地址会被直接透出，国内客户端无法跟随
+      return processUpstream(retry, targetUrl, request, null, isDocker, redirectCount, injectedAuth);
     }
     // token 拿不到：返回 401，但把 realm 改写为走本代理
     return rewriteAuthChallenge(wrapResponse(upstream), request);
   }
 
-  // ===== Docker 匿名配额直接 429（无前置 401）→ 合成 401 挑战引导登录 =====
-  if (isDocker && upstream.status === 429 && !request.headers.has('Authorization')) {
+  return processUpstream(upstream, targetUrl, request, resend, isDocker, redirectCount, injectedAuth);
+}
+
+/**
+ * 上游响应后处理：429 引导登录、重定向反代、缓存包装。
+ * resend 为未消费的请求体克隆（无 body 或已被重试用掉时传 null）。
+ */
+async function processUpstream(resp, targetUrl, request, resend, isDocker, redirectCount, injectedAuth) {
+  // ===== Docker Hub 匿名配额直接 429（无前置 401）→ 合成 401 挑战引导登录 =====
+  // 仅 Docker Hub 有匿名拉取限流；其他 registry 的 429 原样透传
+  if (isDocker && resp.status === 429 && !request.headers.has('Authorization')
+      && new URL(targetUrl).hostname === 'registry-1.docker.io') {
     const mRepo = new URL(targetUrl).pathname.match(/^\/v2\/(.+?)\/(?:manifests|blobs)\//);
     if (mRepo) {
       const origin = new URL(request.url).origin;
@@ -314,34 +426,38 @@ async function proxyWithAuth(targetUrl, request, isDocker, redirectCount = 0) {
   }
 
   // ===== S3 / CDN / GitHub 重定向 → 重新代理（含 301/308，git clone 常见）=====
-  if ([301, 302, 303, 307, 308].includes(upstream.status)) {
-    const location = upstream.headers.get('Location');
+  if ([301, 302, 303, 307, 308].includes(resp.status)) {
+    const location = resp.headers.get('Location');
     if (location) {
       const redirUrl = new URL(location, targetUrl).href;
+      // SSRF 防护：重定向目标拒绝内网/私有地址（公网 CDN/S3/GitHub 资产正常放行）
+      if (isInternalHost(new URL(redirUrl).hostname)) {
+        return new Response('Forbidden', { status: 403 });
+      }
       const redirHeaders = buildReqHeaders(request, redirUrl);
       // 带回上游给的 Authorization（如果有的话）
-      const upstreamAuth = upstream.headers.get('Authorization');
+      const upstreamAuth = resp.headers.get('Authorization');
       if (upstreamAuth) redirHeaders.set('Authorization', upstreamAuth);
 
       const redirResp = await fetch(redirUrl, {
         method: request.method,
         headers: redirHeaders,
-        body: request.method === 'GET' || request.method === 'HEAD' ? null : request.body,
+        body: request.method === 'GET' || request.method === 'HEAD' ? null : (resend ? resend.body : null),
         redirect: 'manual',
       });
 
-      // 如果还是重定向，递归
+      // 如果还是重定向，递归（redirectCount 递增防止死循环）
       if ([301, 302, 303, 307, 308].includes(redirResp.status)) {
         const nextLocation = redirResp.headers.get('Location');
         if (nextLocation) {
-          return proxyWithAuth(new URL(nextLocation, redirUrl).href, request, isDocker, redirectCount + 1);
+          return proxyWithAuth(new URL(nextLocation, redirUrl).href, request, isDocker, redirectCount + 1, injectedAuth);
         }
       }
       return withCache(redirResp, redirUrl);
     }
   }
 
-  return withCache(upstream, targetUrl);
+  return withCache(resp, targetUrl);
 }
 
 // ============================================================
@@ -356,6 +472,16 @@ async function proxyWithAuth(targetUrl, request, isDocker, redirectCount = 0) {
  */
 function parseDockerPath(pathname, search) {
   if (pathname.startsWith('/v2/')) {
+    // daemon 风格第三方 registry：docker pull 你的域名/ghcr.io/owner/img 时，
+    // daemon 实际请求 /v2/ghcr.io/owner/img/...，按名称首段改路由到对应 registry，
+    // 否则会被当成 Docker Hub 仓库名（ghcr.io/owner/img）发到 Hub 导致 404/401
+    const mThird = pathname.match(/^\/v2\/([^/]+)(\/.+)$/);
+    if (mThird && DOCKER_REGISTRIES.has(mThird[1]) && mThird[1] !== 'registry-1.docker.io') {
+      return {
+        targetUrl: `https://${mThird[1]}/v2${mThird[2]}${search || ''}`,
+        isDocker: true,
+      };
+    }
     return {
       targetUrl: DOCKER_UPSTREAM + pathname + (search || ''),
       isDocker: true,
@@ -378,6 +504,55 @@ function parseDockerPath(pathname, search) {
 }
 
 // ============================================================
+// 请求统计（Durable Object）— 供私有管理页 Top 10 IP 使用
+// ============================================================
+
+/**
+ * 单个全局 DO 实例维护 IP → 次数。用 DO Storage（KV）单 blob 存储；
+ * 计数经 ctx.waitUntil 异步进行，不阻塞代理主路径。DO 操作串行，无并发竞态。
+ */
+export class ProxyStats {
+  constructor(state, env) {
+    this.state = state;
+  }
+
+  async increment(ip) {
+    if (!ip || ip === 'unknown') return;
+    const all = (await this.state.storage.get('counts')) || {};
+    all[ip] = (all[ip] || 0) + 1;
+    // 防止唯一 IP 无限增长：超阈值裁剪到 Top 500
+    if (Object.keys(all).length > 2000) {
+      await this.state.storage.put('counts', Object.fromEntries(
+        Object.entries(all).sort((a, b) => b[1] - a[1]).slice(0, 500)
+      ));
+    } else {
+      await this.state.storage.put('counts', all);
+    }
+  }
+
+  async top(n = 10) {
+    const all = (await this.state.storage.get('counts')) || {};
+    return Object.entries(all)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, n)
+      .map(([ip, count]) => ({ ip, count }));
+  }
+
+  async reset() {
+    await this.state.storage.delete('counts');
+  }
+}
+
+/** 代理命中异步计数（不阻塞响应）；DO 未绑定或取不到 IP 时静默跳过 */
+function recordProxyHit(request, env, ctx) {
+  const ip = request.headers.get('CF-Connecting-IP') || request.cf?.connectingIP;
+  if (!ip || ip === 'unknown' || !env.PROXY_STATS) return;
+  try {
+    ctx.waitUntil(env.PROXY_STATS.get('global-stats').increment(ip).catch(() => {}));
+  } catch (_) { /* 统计失败绝不影响代理主流程 */ }
+}
+
+// ============================================================
 // 主入口
 // ============================================================
 
@@ -385,6 +560,9 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const { pathname, search } = url;
+
+    // env 注入的 Docker Hub 账号（控制台 Variables/Secrets 配置）；未配置返回 null（保持匿名，opt-in）
+    const injectedAuth = buildDockerBasicAuth(env);
 
     if (request.method === 'OPTIONS') return corsPreflight();
 
@@ -394,6 +572,23 @@ export default {
     }
     if (isBlockedPath(pathname)) {
       return new Response('Forbidden\n', { status: 403 });
+    }
+
+    // —— 私有管理页数据端点：Top 10 IP 及次数（需 STATS_TOKEN，失败返回 404 不暴露存在）——
+    if (pathname === '/api/stats') {
+      const token = request.headers.get('X-Stats-Token') || url.searchParams.get('token') || '';
+      if (!env.STATS_TOKEN || token !== env.STATS_TOKEN) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (!env.PROXY_STATS) {
+        return new Response(JSON.stringify({ error: 'stats not configured' }), {
+          status: 503, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const top = await env.PROXY_STATS.get('global-stats').top(10);
+      return new Response(JSON.stringify({ top }), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      });
     }
 
     // —— Docker v2 ping：无凭据时必须返回 401 挑战 ——
@@ -413,14 +608,22 @@ export default {
 
     // —— Docker 认证端点：401 挑战的 realm 指向 /v2/auth ——
     // daemon 会追加 ?service=...&scope=...（可能带 Basic 凭据），转发给 auth.docker.io
+    // 凭据优先级：daemon 自带 Basic（docker login）> env 注入账号；daemon 无凭据时注入 env 账号
     if (pathname === '/v2/auth') {
-      return proxyWithAuth('https://auth.docker.io/token' + (search || ''), request, true);
+      let authReq = request;
+      if (injectedAuth && !request.headers.has('Authorization')) {
+        const h = new Headers(request.headers);
+        h.set('Authorization', injectedAuth);
+        authReq = new Request(request, { headers: h });
+      }
+      return proxyWithAuth('https://auth.docker.io/token' + (search || ''), authReq, true, 0, injectedAuth);
     }
 
     // —— Docker 路径 ——
     const docker = parseDockerPath(pathname, search);
     if (docker) {
-      return serveCached(request, ctx, docker.targetUrl, docker.isDocker);
+      recordProxyHit(request, env, ctx);
+      return serveCached(request, ctx, docker.targetUrl, docker.isDocker, injectedAuth);
     }
 
     // —— 通用 URL 代理 (/https://github.com/...) ——
@@ -438,7 +641,8 @@ export default {
       } catch {
         return new Response('Error: invalid target URL.\n', { status: 400 });
       }
-      return serveCached(request, ctx, targetUrl, false);
+      recordProxyHit(request, env, ctx);
+      return serveCached(request, ctx, targetUrl, false, injectedAuth);
     }
 
     // —— 静态资源 ——
