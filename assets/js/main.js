@@ -5,11 +5,12 @@
 
 /**
  * Replace the 'your-domain.com' placeholder in text nodes, element attributes,
- * and JSON-LD blocks with the domain configured in config.js.
- * The domain is read ONLY from config.js — no hardcoded default.
+ * and JSON-LD blocks with the configured domain.
+ * Resolution: optional config.js override (CF_PROXY.DOMAIN) → current hostname.
+ * No real domain is hardcoded anywhere in the repo.
  */
 function applyDomain() {
-  var domain = (window.CF_PROXY && window.CF_PROXY.DOMAIN) || '';
+  var domain = (window.CF_PROXY && window.CF_PROXY.DOMAIN) || location.hostname;
   if (!domain) return;
 
   var placeholder = 'your-domain.com';

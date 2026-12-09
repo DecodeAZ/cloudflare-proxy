@@ -112,15 +112,15 @@ Custom Tailwind colors (set in `assets/js/layout.js`):
 
 ## Site configuration
 
-Edit `assets/js/config.js` to set the domain:
+`assets/js/config.js` holds an OPTIONAL domain override — no real domain may be committed to the repo:
 
 ```js
 window.CF_PROXY = {
-  DOMAIN: 'mirrors.decodeaz.online',
+  DOMAIN: '', // empty → auto-use the current hostname
 };
 ```
 
-`main.js` reads this at page load and auto-replaces all instances of the `your-domain.com` placeholder (text nodes, attributes) with the configured domain. No manual find-and-replace needed. `gh.js` also reads from config (falls back to `location.hostname`).
+Domain resolution is `CF_PROXY.DOMAIN || location.hostname` (both `main.js` and `gh.js`). At page load, all instances of the `your-domain.com` placeholder (text nodes, attributes) are auto-replaced with the resolved domain — no manual find-and-replace needed. Set the override only for the rare case where pages are served from a domain different from the accelerator domain.
 
 ## Pre-delivery checks
 
