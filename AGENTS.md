@@ -70,14 +70,14 @@ A Durable Object (`ProxyStats`, bound as `PROXY_STATS`) counts requests per clie
 
 | Piece | Where | Notes |
 |---|---|---|
-| `ProxyStats` DO class | `_worker.js` | Single global instance (`global-stats`); stores IP→count in DO storage |
+| `ProxyStats` DO class | `_worker.js` | Single global instance (`global-stats`); SQLite table `ip_counts(ip PRIMARY KEY, count)`, increment = upsert |
 | Counting | `recordProxyHit()` | `ctx.waitUntil` on Docker + generic-proxy branches only (not static/`/api/stats`); reads `CF-Connecting-IP` |
 | `/api/stats` | Worker route | Returns `{top:[{ip,count}]}`; gated by `STATS_TOKEN` secret (header `X-Stats-Token` or `?token=`); 404 if wrong |
 | `/stats` page | `stats.html` | Private admin UI; NOT linked in nav; token kept in `sessionStorage`, sent as a header |
 | `STATS_TOKEN` | secret | Set via `wrangler secret put STATS_TOKEN` or dashboard; required for `/api/stats` |
 
 - Privacy: raw client IPs appear only on the private page behind `STATS_TOKEN`; the page shell is public but carries no data without a valid token.
-- DO model: classic (`constructor(state, env)` + `this.state.storage` + `migrations`). If your wrangler requires the newer `exports`/SQLite model, adjust `ProxyStats` and the `durable_objects`/`migrations` config accordingly.
+- DO model: **SQLite** (new model). The free plan REQUIRES the `new_sqlite_classes` migration — the classic `new_classes` fails on free with `code 10097`. `ProxyStats` uses `constructor(ctx, env)` + `this.ctx.storage.sql` (synchronous `exec(sql, ...bindings)`, `?` placeholders spread as args, `.toArray()` to read rows). Get the stub with `env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats'))` (`.get()` needs a `DurableObjectId`, not a raw string). `top()` prunes the table to the top 1000 on each admin read to bound growth.
 
 ### JS class contracts
 

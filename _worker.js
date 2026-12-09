@@ -508,38 +508,38 @@ function parseDockerPath(pathname, search) {
 // ============================================================
 
 /**
- * 单个全局 DO 实例维护 IP → 次数。用 DO Storage（KV）单 blob 存储；
- * 计数经 ctx.waitUntil 异步进行，不阻塞代理主路径。DO 操作串行，无并发竞态。
+ * 单个全局 DO 实例维护 IP → 次数。采用新版 SQLite DO 模型（免费方案强制要求，
+ * 对应 wrangler `new_sqlite_classes` 迁移；KV API 不可用）：表 ip_counts
+ * (ip 主键, count)，increment 用 upsert，top 按 count 降序取前 N。
+ * 计数经 ctx.waitUntil 异步进行，不阻塞代理主路径；DO 操作串行，无并发竞态。
+ * sql.exec 为同步接口，绑定参数展开传递（? 占位），查询结果用 .toArray() 取行。
  */
 export class ProxyStats {
-  constructor(state, env) {
-    this.state = state;
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.ctx.storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS ip_counts (ip TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0)'
+    );
   }
 
   async increment(ip) {
     if (!ip || ip === 'unknown') return;
-    const all = (await this.state.storage.get('counts')) || {};
-    all[ip] = (all[ip] || 0) + 1;
-    // 防止唯一 IP 无限增长：超阈值裁剪到 Top 500
-    if (Object.keys(all).length > 2000) {
-      await this.state.storage.put('counts', Object.fromEntries(
-        Object.entries(all).sort((a, b) => b[1] - a[1]).slice(0, 500)
-      ));
-    } else {
-      await this.state.storage.put('counts', all);
-    }
+    // upsert：新 IP 插入 1，已有则 +1；ip 为展开绑定参数（? 占位），杜绝注入
+    this.ctx.storage.sql.exec(
+      'INSERT INTO ip_counts (ip, count) VALUES (?, 1) ON CONFLICT(ip) DO UPDATE SET count = count + 1',
+      ip
+    );
   }
 
   async top(n = 10) {
-    const all = (await this.state.storage.get('counts')) || {};
-    return Object.entries(all)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, n)
-      .map(([ip, count]) => ({ ip, count }));
+    const sql = this.ctx.storage.sql;
+    // 在低频的管理读取处收敛唯一 IP 增长：仅保留 Top 1000，再取前 N
+    sql.exec('DELETE FROM ip_counts WHERE ip NOT IN (SELECT ip FROM ip_counts ORDER BY count DESC LIMIT 1000)');
+    return sql.exec('SELECT ip, count FROM ip_counts ORDER BY count DESC, ip ASC LIMIT ?', n).toArray();
   }
 
   async reset() {
-    await this.state.storage.delete('counts');
+    this.ctx.storage.sql.exec('DELETE FROM ip_counts');
   }
 }
 
@@ -548,7 +548,7 @@ function recordProxyHit(request, env, ctx) {
   const ip = request.headers.get('CF-Connecting-IP') || request.cf?.connectingIP;
   if (!ip || ip === 'unknown' || !env.PROXY_STATS) return;
   try {
-    ctx.waitUntil(env.PROXY_STATS.get('global-stats').increment(ip).catch(() => {}));
+    ctx.waitUntil(env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats')).increment(ip).catch(() => {}));
   } catch (_) { /* 统计失败绝不影响代理主流程 */ }
 }
 
@@ -585,7 +585,7 @@ export default {
           status: 503, headers: { 'Content-Type': 'application/json' },
         });
       }
-      const top = await env.PROXY_STATS.get('global-stats').top(10);
+      const top = await env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats')).top(10);
       return new Response(JSON.stringify({ top }), {
         headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
       });

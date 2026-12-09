@@ -9,14 +9,14 @@
     "binding": "ASSETS"
   },
   // Durable Object：全局请求计数（供私有管理页 /stats 的 Top 10 IP 使用）
-  // 经典模型（constructor(state,env) + state.storage + migrations）；
-  // 若部署时 wrangler 要求新的 exports/SQLite 模型，按报错调整此处与 _worker.js 的 ProxyStats
+  // 新版 SQLite 模型：免费方案强制要求 new_sqlite_classes（经典 new_classes 报 code 10097）；
+  // ProxyStats 用 this.ctx.storage.sql（同步 SQL 接口，绑定参数展开传递）
   "durable_objects": {
     "bindings": [
       { "name": "PROXY_STATS", "class_name": "ProxyStats" }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_classes": ["ProxyStats"] }
+    { "tag": "v1", "new_sqlite_classes": ["ProxyStats"] }
   ]
 }
