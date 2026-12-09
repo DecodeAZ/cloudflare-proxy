@@ -8,7 +8,7 @@
     "directory": "./",
     "binding": "ASSETS"
   },
-  // Durable Object：全局请求计数（供私有管理页 /stats 的 Top 10 IP 使用）
+  // Durable Object：请求统计（供私有管理页 /stats：当天全量 IP + 近 6 小时窗口账号拉取）
   // 新版 SQLite 模型：免费方案强制要求 new_sqlite_classes（经典 new_classes 报 code 10097）；
   // ProxyStats 用 this.ctx.storage.sql（同步 SQL 接口，绑定参数展开传递）
   "durable_objects": {

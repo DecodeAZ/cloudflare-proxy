@@ -55,7 +55,7 @@
 <body>
   <div class="wrap">
     <h1>请求统计</h1>
-    <p class="sub">私有管理页 · 当天全部请求公网 IP + 账号配额余量</p>
+    <p class="sub">私有管理页 · 当天全部请求公网 IP + 账号 6 小时窗口配额余量</p>
 
     <div class="card">
       <label for="token">访问口令（部署时设置的 <code>STATS_TOKEN</code>）</label>
@@ -72,7 +72,7 @@
 
     <div class="card" id="quotaCard" style="display:none">
       <div class="qhead">
-        <span class="qtitle">账号 Docker Hub 拉取配额（当天）</span>
+        <span class="qtitle">账号 Docker Hub 拉取配额 · 近 6 小时滑动窗口</span>
         <span class="qnums" id="qNums"></span>
       </div>
       <div class="qtrack" id="qTrack"><div class="qfill" id="qFill" style="width:0%"></div></div>
@@ -156,30 +156,30 @@
       }
 
       function renderQuota(data) {
-        var pulls = Number(data.hubPulls || 0);
+        var win = Number(data.windowPulls || 0);
+        var dayTotal = Number(data.dayPulls || 0);
         var quota = Number(data.quota || 0);
         quotaCard.style.display = '';
         var fill = document.getElementById('qFill');
         var track = document.getElementById('qTrack');
         var hint = document.getElementById('qHint');
+        hint.style.display = '';
+        hint.textContent = '与 Docker Hub 官方强制口径一致：免费账户 200 次 / 6 小时滑动窗口（账户级）。'
+          + '分子 = 经本代理的账号归因拉取；当日（UTC）合计 ' + dayTotal + ' 次。'
+          + '可用 DOCKER_WINDOW_QUOTA 覆盖默认限额。';
+        document.getElementById('qNums').textContent = win + ' / ' + quota;
         if (quota > 0) {
           track.style.display = '';
-          hint.style.display = 'none';
-          var pct = Math.min(100, Math.round((pulls / quota) * 100));
-          var remain = Math.max(0, quota - pulls);
-          document.getElementById('qNums').textContent = pulls + ' / ' + quota;
+          var pct = Math.min(100, Math.round((win / quota) * 100));
+          var remain = Math.max(0, quota - win);
           fill.style.width = pct + '%';
           fill.className = 'qfill' + (pct >= 90 ? ' hot' : (pct >= 70 ? ' warn' : ''));
           document.getElementById('qPct').textContent = '已用 ' + pct + '%';
           document.getElementById('qRemain').textContent = '余量 ' + remain;
         } else {
-          // 未设置 DOCKER_DAILY_QUOTA：只显示账号归因拉取数，不显示进度条
           track.style.display = 'none';
-          document.getElementById('qNums').textContent = '';
-          document.getElementById('qPct').textContent = '账号归因 Hub 拉取（当天）：' + pulls;
+          document.getElementById('qPct').textContent = '';
           document.getElementById('qRemain').textContent = '';
-          hint.textContent = '未设置 DOCKER_DAILY_QUOTA（每日限额），不显示余量进度条；设置后自动出现。';
-          hint.style.display = '';
         }
       }
 
