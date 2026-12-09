@@ -11,6 +11,10 @@
  *   其他路径                     → Pages 静态资源
  */
 
+// Cloudflare Workers 内置模块：DO 基类。RPC 必需——DO 类必须 extends DurableObject
+// 才能被 stub 远程调用（否则 "does not support RPC" → 500）。
+import { DurableObject } from "cloudflare:workers";
+
 // ============================================================
 // 配置
 // ============================================================
@@ -514,8 +518,9 @@ function parseDockerPath(pathname, search) {
  * 计数经 ctx.waitUntil 异步进行，不阻塞代理主路径；DO 操作串行，无并发竞态。
  * sql.exec 为同步接口，绑定参数展开传递（? 占位），查询结果用 .toArray() 取行。
  */
-export class ProxyStats {
+export class ProxyStats extends DurableObject {
   constructor(ctx, env) {
+    super(ctx, env);
     this.ctx = ctx;
     this.ctx.storage.sql.exec(
       'CREATE TABLE IF NOT EXISTS ip_counts (ip TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0)'
