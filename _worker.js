@@ -511,6 +511,11 @@ function parseDockerPath(pathname, search) {
 // 请求统计（Durable Object）— 供私有管理页 /stats 使用
 // ============================================================
 
+// DO 实例命名：旧实例不随 Worker 更新回收（可能长期运行旧类代码），
+// 变更 DO 类代码/Schema 时 bump 此后缀，强制下次调用实例化新代码
+// （旧数据随 7 天滚动裁剪自然淘汰）
+const STATS_DO_NAME = 'global-stats-v2';
+
 /**
  * 单个全局 DO 实例：按天（UTC）统计**当天所有**请求公网 IP 及次数，并累计
  * 当日"账号归因"的 Docker Hub 拉取数（客户端未带凭据、由代理用注入账号完成
@@ -603,7 +608,7 @@ function recordProxyHit(request, env, ctx, hubPull = false) {
   const country = cf.country || request.headers.get('CF-IPCountry') || '';
   const date = new Date().toISOString().slice(0, 10); // UTC 日分桶，与官方限速口径一致
   try {
-    ctx.waitUntil(env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats'))
+    ctx.waitUntil(env.PROXY_STATS.get(env.PROXY_STATS.idFromName(STATS_DO_NAME))
       .record(ip, date, country, cf.city || '', cf.region || '', !!hubPull)
       .catch(() => {}));
   } catch (_) { /* 统计失败绝不影响代理主流程 */ }
@@ -646,7 +651,7 @@ export default {
       // 窗口配额（DOCKER_WINDOW_QUOTA，可选）：默认取 Docker Hub 官方免费账户 200 次/6h
       const quotaRaw = Number(env.DOCKER_WINDOW_QUOTA);
       const quota = Number.isFinite(quotaRaw) && quotaRaw > 0 ? Math.floor(quotaRaw) : 200;
-      const data = await env.PROXY_STATS.get(env.PROXY_STATS.idFromName('global-stats')).day(date);
+      const data = await env.PROXY_STATS.get(env.PROXY_STATS.idFromName(STATS_DO_NAME)).day(date);
       // 字段缺省归一为 0：部署后旧实例（旧代码）未被回收时 day() 返回旧形态的兜底
       return new Response(JSON.stringify({
         date, quota,
@@ -689,12 +694,15 @@ export default {
     // —— Docker 路径 ——
     const docker = parseDockerPath(pathname, search);
     if (docker) {
-      // 账号归因的 Hub 拉取：已注入账号 + 客户端未带凭据（由代理注入账号完成）
-      // 且目标为 Docker Hub——这部分消耗账号的每日配额，计入进度条分子；
-      // 未注入账号时拉取为匿名（不占账号配额），不计入
+      // 账号归因的 Hub 拉取配额计数——对齐 Docker Hub 官方口径（仅计 manifest）：
+      // - manifest 请求永不进边缘缓存，每计一次都是真实回源 ≈ 官方拉取计数；
+      // - blob 按 sha256 不可变强缓存 7 天，大多不回源、不耗官方配额，不计；
+      // - ping（/v2/）不耗拉取配额，不计；未注入账号时拉取为匿名，不计
+      const hubTarget = new URL(docker.targetUrl);
       const hubPull = !!injectedAuth
         && !request.headers.has('Authorization')
-        && new URL(docker.targetUrl).hostname === 'registry-1.docker.io';
+        && hubTarget.hostname === 'registry-1.docker.io'
+        && /\/manifests\//.test(hubTarget.pathname);
       recordProxyHit(request, env, ctx, hubPull);
       return serveCached(request, ctx, docker.targetUrl, docker.isDocker, injectedAuth);
     }
