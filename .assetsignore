@@ -6,6 +6,8 @@ wrangler.jsonc
 .git
 .gitignore
 .wrangler
+# 本地 Agent 工具内部状态（不得作为公开静态资产上传）
+.mimosa
 
 # 项目文档（无需通过站点公开）
 AGENTS.md

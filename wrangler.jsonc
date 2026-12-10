@@ -6,7 +6,11 @@
   "compatibility_date": "2026-09-01",
   "assets": {
     "directory": "./",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    // 默认静态资产层先于 Worker 命中：匹配资产路径的请求不执行脚本。
+    // /assets/js/config.js 需在运行时动态生成（注入 DOMAIN 变量），
+    // 故显式对该路径开启 Worker 优先；其余路径仍资产优先（省 CPU）
+    "run_worker_first": ["/assets/js/config.js"]
   },
   // Durable Object：请求统计（供私有管理页 /stats：当天全量 IP + 近 6 小时窗口账号拉取）
   // 新版 SQLite 模型：免费方案强制要求 new_sqlite_classes（经典 new_classes 报 code 10097）；

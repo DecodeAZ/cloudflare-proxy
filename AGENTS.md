@@ -47,8 +47,10 @@ assets/icons/         favicon.svg (referenced by all public pages + /stats)
 | `/<registry>/<path>` | If first segment is known registry (ghcr.io, quay.io, etc), proxy (manual/curl form, no `/v2/` prefix) |
 | `/https://...` or `/http://...` | Strip leading `/`, proxy to target URL |
 | `/stats` | Private stats page `stats.html` (via the extensionless `.html` fallback; not linked in nav) |
-| `/assets/js/config.js` | Generated at runtime from `env.DOMAIN` (default `example.com`) — overrides the repo's static copy |
+| `/assets/js/config.js` | Generated at runtime from `env.DOMAIN` (default `example.com`) — overrides the repo's static copy（需在 `wrangler.jsonc` assets 里声明 `run_worker_first` 才会执行，见下） |
 | Everything else | `env.ASSETS.fetch(request)` — serve static file |
+
+**Assets-first routing pitfall**: Cloudflare 的静态资产层默认在 Worker 脚本之前命中匹配路径——`/assets/js/config.js` 这类需要运行时动态生成的拦截点，必须在 `wrangler.jsonc` 的 `assets` 里声明 `"run_worker_first": ["/assets/js/config.js"]` 才会执行，否则拦截是死代码：GET 返回旧版本资产缓存（`CF-Cache-Status: HIT` + 旧静态文本），POST 被资产层回 405。注意这两个症状都**不能**用来判断 Worker 脚本版本（脚本可能已是新版）；判断脚本是否生效用 `wrangler deployments status`（API 权威）。另外本地 `npx wrangler deploy` 会把磁盘上所有未被 `.assetsignore` 排除的目录一并上传（Git 构建端没有 `.mimosa` 等本地工具目录），新增本地目录后务必同步 `.assetsignore`，否则内部状态文件会被公开托管。
 
 Key features:
 - **Docker auth**: 401 → parse WWW-Authenticate → fetch token → retry with Bearer
