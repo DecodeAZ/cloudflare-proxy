@@ -194,6 +194,24 @@ function rawFallbackUrl(url) {
   return `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${ref}/${rest.join('/')}`;
 }
 
+/** 请求国家码：优先 request.cf（边缘运行时注入），兜底 CF-IPCountry 头；取不到返回 null */
+function requestCountry(request) {
+  const c = request?.cf?.country;
+  if (c) return String(c).toUpperCase();
+  const h = request?.headers?.get?.('cf-ipcountry');
+  return h ? String(h).toUpperCase() : null;
+}
+
+/** 区域限制响应（Docker 拉取仅服务中国大陆）：Docker 风格错误体 */
+function regionDenied() {
+  return new Response(JSON.stringify({
+    errors: [{
+      code: 'REGION_RESTRICTED',
+      message: '本镜像仅向中国大陆 IP 提供 Docker 拉取服务；当前请求来源不在允许范围。',
+    }],
+  }), { status: 429, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+}
+
 /** 包装响应；若该 URL 内容可缓存且返回 2xx，则加上边缘缓存头 */
 function withCache(resp, url) {
   const wrapped = wrapResponse(resp);
@@ -679,6 +697,14 @@ export default {
       }), {
         headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
       });
+    }
+
+    // —— 区域限制：Docker 拉取（ping/auth/manifest/blob 与第三方 registry 手动形态）
+    // 仅服务中国大陆 IP，其余 429；GitHub 加速通道不受影响。
+    // 国家不可识别时 fail-closed（按非国内处理）；门控在 recordProxyHit 之前，429 不计数。
+    const seg0 = pathname.split('/')[1] || '';
+    if ((pathname.startsWith('/v2/') || DOCKER_REGISTRIES.has(seg0)) && requestCountry(request) !== 'CN') {
+      return regionDenied();
     }
 
     // —— Docker v2 ping：无凭据时必须返回 401 挑战 ——

@@ -162,6 +162,16 @@ npx wrangler secret put DOCKER_WINDOW_QUOTA</code>
 
       <details class="group bg-brand-card border border-brand-border rounded-xl cursor-pointer">
         <summary class="flex items-center justify-between px-6 py-4 font-medium select-none marker:hidden">
+          为什么在国外使用 docker pull 会返回 429？
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="group-open:rotate-180 transition-transform duration-200"><polyline points="6 9 12 15 18 9"/></svg>
+        </summary>
+        <div class="px-6 pb-4 text-brand-muted text-sm leading-relaxed border-t border-brand-border pt-4">
+          本镜像的 Docker 拉取通道做了区域限制：仅服务中国大陆 IP（按边缘注入的 <code class="text-brand-text">request.cf</code> 国家码判定，<code class="text-brand-text">CF-IPCountry</code> 头兜底），其余来源一律返回 429（错误码 <code class="text-brand-text">REGION_RESTRICTED</code>）；GitHub 加速通道与静态页面不受影响。该限制是产品定位选择而非故障，如需调整可在 <code class="text-brand-text">_worker.js</code> 中修改区域判定逻辑。
+        </div>
+      </details>
+
+      <details class="group bg-brand-card border border-brand-border rounded-xl cursor-pointer">
+        <summary class="flex items-center justify-between px-6 py-4 font-medium select-none marker:hidden">
           下载慢或偶发失败怎么办？
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="group-open:rotate-180 transition-transform duration-200"><polyline points="6 9 12 15 18 9"/></svg>
         </summary>

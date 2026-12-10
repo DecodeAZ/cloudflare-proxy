@@ -40,6 +40,7 @@ assets/icons/         favicon.svg (referenced by all public pages + /stats)
 | Request path | Behavior |
 |---|---|
 | `OPTIONS *` | Return 204 CORS preflight |
+| `/v2/*`、`/<registry>/*`（Docker 形态） | 区域限制：仅中国大陆 IP（`request.cf` 国家码、`CF-IPCountry` 兜底），否则 429 `REGION_RESTRICTED`；不可识别 fail-closed |
 | `/v2/auth` | Docker Hub token endpoint (401 challenge realm points here) |
 | `/v2/` (ping, no credentials) | 401 challenge with realm rewritten to `/v2/auth` — the daemon only learns the auth method from the ping response |
 | `/v2/<registry>/...` | daemon-style third-party registry pull (`docker pull domain/ghcr.io/owner/img` sends `/v2/ghcr.io/owner/img/...`); first name segment matched against `DOCKER_REGISTRIES` |
@@ -55,6 +56,7 @@ assets/icons/         favicon.svg (referenced by all public pages + /stats)
 Key features:
 - **Docker auth**: 401 → parse WWW-Authenticate → fetch token → retry with Bearer
 - **raw fallback**: `raw.githubusercontent.com` 上游 5xx/429（GET 无 Range）时自动切 `cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{path}`；回退仅接受 2xx/3xx（其 404——如 jsDelivr 大小超限——不掩盖主源错误）；回退源经 `trusted` 参数透传跳过面向用户的 `ALLOWED_HOSTS` 门控（固定模板构造、非用户输入），内网/保留地址检查不豁免
+- **region gate**: Docker 拉取路径（`/v2/*` 与 `/<registry>/*`）经 `requestCountry()`（`request.cf.country` → `CF-IPCountry` 头兜底）判国家，非 CN 返回 429 `REGION_RESTRICTED`（Docker 风格错误体）；门控在 `recordProxyHit` 之前（429 不计数、不发上游请求）；GitHub 加速/静态/`/stats` 通道不受影响。测试 harness 的 `req()` 默认挂 `cf.country='CN'`（`init.cf=null` 表示无 cf），T13 覆盖境外/头兜底/fail-closed/第三方 registry/ping+auth/GitHub 不受影响
 - **S3 redirect re-proxy**: intercepts 302/307 from AWS S3/CDN, re-proxies through Worker (critical for China access)
 - **S3 header patching**: auto-adds `x-amz-content-sha256` + `x-amz-date` for S3 requests
 - **Allowed hosts**: `ALLOWED_HOSTS` array controls which upstreams can be proxied |

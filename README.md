@@ -15,6 +15,7 @@
 | S3 反代 | 拦截 302/307 重定向到 AWS S3 的响应并重新代理，解决国内直连 S3 慢的问题 |
 | 边缘缓存 | Docker blob 缓存 7 天、GitHub raw/archive 缓存 1 小时，命中后不回源 |
 | 多源回退 | raw 文件上游 5xx/429 自动切换 jsDelivr gh CDN；回退源仅接受 2xx/3xx，不掩盖主源错误 |
+| 区域限制 | Docker 拉取仅服务中国大陆 IP（`request.cf` 国家码、`CF-IPCountry` 兜底），其余 429；GitHub 加速不受影响 |
 | 防滥用 | 拦截扫描器 UA，屏蔽 `/v2/_catalog` 枚举接口；出站 SSRF 防护（仅 http/https，拒绝内网/私有/保留地址） |
 
 ## 快速使用
