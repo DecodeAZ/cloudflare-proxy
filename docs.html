@@ -162,6 +162,19 @@ npx wrangler secret put DOCKER_WINDOW_QUOTA</code>
 
       <details class="group bg-brand-card border border-brand-border rounded-xl cursor-pointer">
         <summary class="flex items-center justify-between px-6 py-4 font-medium select-none marker:hidden">
+          下载慢或偶发失败怎么办？
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="group-open:rotate-180 transition-transform duration-200"><polyline points="6 9 12 15 18 9"/></svg>
+        </summary>
+        <div class="px-6 pb-4 text-brand-muted text-sm leading-relaxed border-t border-brand-border pt-4">
+          Worker 内置多源回退与边缘缓存：raw 文件上游 5xx/429 时自动切换 jsDelivr gh CDN（回退源仅接受 2xx/3xx，不掩盖主源错误）；Docker blob 强缓存 7 天、raw/archive 缓存 1 小时，命中不回源。客户端侧可再叠加：
+          <code class="text-brand-text">git clone --depth 1</code> 或 <code class="text-brand-text">--filter=blob:none</code> 减少传输量；
+          <code class="text-brand-text">daemon.json</code> 的 <code class="text-brand-text">registry-mirrors</code> 支持多条目、按序回退——但只添加自己信任的镜像（如自建第二实例），
+          不要添加来历不明的公共镜像：镜像内容会随镜像方信任。
+        </div>
+      </details>
+
+      <details class="group bg-brand-card border border-brand-border rounded-xl cursor-pointer">
+        <summary class="flex items-center justify-between px-6 py-4 font-medium select-none marker:hidden">
           是否可以代理 GitHub LFS（大文件存储）？
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="group-open:rotate-180 transition-transform duration-200"><polyline points="6 9 12 15 18 9"/></svg>
         </summary>

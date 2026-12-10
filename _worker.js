@@ -167,8 +167,8 @@ function cacheControlFor(url) {
   if (/\/blobs\/sha256:[0-9a-f]{64}$/.test(path) || /\/sha256\/[0-9a-f]{2}\/[0-9a-f]{64}\/data$/.test(path)) {
     return 'public, max-age=604800, immutable';
   }
-  // GitHub raw / gist 原始文件 → 1 小时
-  if (host === 'raw.githubusercontent.com' || host === 'gist.githubusercontent.com') {
+  // GitHub raw / gist 原始文件 → 1 小时（jsDelivr gh 为 raw 的 fallback 源，同口径）
+  if (host === 'raw.githubusercontent.com' || host === 'gist.githubusercontent.com' || host === 'cdn.jsdelivr.net') {
     return 'public, max-age=3600';
   }
   // GitHub archive（tar/zip）与 release 附件、codeload → 1 小时
@@ -176,6 +176,22 @@ function cacheControlFor(url) {
     return 'public, max-age=3600';
   }
   return null;
+}
+
+/**
+ * raw 多源 fallback 的备用源换算：
+ * raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}
+ *   → cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{path}
+ * 仅 raw.githubusercontent.com 可换算（jsDelivr 不服务 gist）；非 raw 返回 null。
+ */
+function rawFallbackUrl(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (u.hostname !== 'raw.githubusercontent.com') return null;
+  const seg = u.pathname.split('/').filter(Boolean);
+  if (seg.length < 4) return null;
+  const [owner, repo, ref, ...rest] = seg;
+  return `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${ref}/${rest.join('/')}`;
 }
 
 /** 包装响应；若该 URL 内容可缓存且返回 2xx，则加上边缘缓存头 */
@@ -193,10 +209,10 @@ function withCache(resp, url) {
  * 不依赖控制台 Cache Rules（命中后完全不再回源）。
  * 仅缓存 GET、无 Range 头、且 cacheControlFor 判定可缓存的 URL。
  */
-async function serveCached(request, ctx, targetUrl, isDocker, injectedAuth) {
+async function serveCached(request, ctx, targetUrl, isDocker, injectedAuth, trusted = false) {
   const cc = cacheControlFor(targetUrl);
   const useCache = !!cc && request.method === 'GET' && !request.headers.has('Range');
-  if (!useCache) return proxyWithAuth(targetUrl, request, isDocker, 0, injectedAuth);
+  if (!useCache) return proxyWithAuth(targetUrl, request, isDocker, 0, injectedAuth, trusted);
 
   const cache = caches.default;
   // 缓存键按 URL + 客户端可接受编码：上游按 Accept-Encoding 返回 gzip 与否
@@ -213,7 +229,7 @@ async function serveCached(request, ctx, targetUrl, isDocker, injectedAuth) {
     return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers: h });
   }
 
-  const resp = await proxyWithAuth(targetUrl, request, isDocker, 0, injectedAuth);
+  const resp = await proxyWithAuth(targetUrl, request, isDocker, 0, injectedAuth, trusted);
   if (resp.status === 200) {
     const forCache = resp.clone();
     forCache.headers.set('X-CF-Worker-Cache', 'HIT'); // 存入副本带标记，便于观测命中
@@ -342,7 +358,7 @@ function rewriteAuthChallenge(resp, request) {
 // 核心代理（带 token 重试 + S3 重定向反代）
 // ============================================================
 
-async function proxyWithAuth(targetUrl, request, isDocker, redirectCount = 0, injectedAuth = null) {
+async function proxyWithAuth(targetUrl, request, isDocker, redirectCount = 0, injectedAuth = null, trusted = false) {
   if (redirectCount > MAX_REDIRECTS) {
     return new Response('Too many redirects', { status: 508 });
   }
@@ -353,8 +369,10 @@ async function proxyWithAuth(targetUrl, request, isDocker, redirectCount = 0, in
   try { targetHost = new URL(targetUrl).hostname.toLowerCase(); } catch (_) {
     return new Response('Bad target', { status: 400 });
   }
+  // trusted=true 仅用于内部构造的 fallback 源（rawFallbackUrl 固定模板），
+  // 跳过面向用户的 ALLOWED_HOSTS 门控；内网/保留地址检查一律不豁免
   if (isInternalHost(targetHost)
-      || (redirectCount === 0 && !ALLOWED_HOSTS.includes(targetHost))) {
+      || (redirectCount === 0 && !trusted && !ALLOWED_HOSTS.includes(targetHost))) {
     return new Response('Forbidden', { status: 403 });
   }
 
@@ -723,7 +741,18 @@ export default {
         return new Response('Error: invalid target URL.\n', { status: 400 });
       }
       recordProxyHit(request, env, ctx);
-      return serveCached(request, ctx, targetUrl, false, injectedAuth);
+      const resp = await serveCached(request, ctx, targetUrl, false, injectedAuth);
+      // 多源 fallback：raw 上游 5xx/429 时切 jsDelivr gh CDN（仅 GET 无 Range，避免字节错位）
+      if ((resp.status >= 500 || resp.status === 429)
+          && request.method === 'GET' && !request.headers.has('Range')) {
+        const altUrl = rawFallbackUrl(targetUrl);
+        if (altUrl) {
+          const altResp = await serveCached(request, ctx, altUrl, false, injectedAuth, true);
+          // 仅接受 fallback 源的 2xx/3xx；其 404（如 jsDelivr 大小超限）不掩盖主源错误
+          if (altResp.status >= 200 && altResp.status < 400) return altResp;
+        }
+      }
+      return resp;
     }
 
     // —— 站点配置动态生成：注入 Worker 环境变量 DOMAIN（未设置/空白默认 example.com）——

@@ -45,7 +45,7 @@ assets/icons/         favicon.svg (referenced by all public pages + /stats)
 | `/v2/<registry>/...` | daemon-style third-party registry pull (`docker pull domain/ghcr.io/owner/img` sends `/v2/ghcr.io/owner/img/...`); first name segment matched against `DOCKER_REGISTRIES` |
 | `/v2/...` | Proxy to Docker Hub Registry API (`registry-1.docker.io`) |
 | `/<registry>/<path>` | If first segment is known registry (ghcr.io, quay.io, etc), proxy (manual/curl form, no `/v2/` prefix) |
-| `/https://...` or `/http://...` | Strip leading `/`, proxy to target URL |
+| `/https://...` or `/http://...` | Strip leading `/`, proxy to target URL；raw 上游 5xx/429 时 fallback 到 jsDelivr gh CDN（内部 trusted 源） |
 | `/stats` | Private stats page `stats.html` (via the extensionless `.html` fallback; not linked in nav) |
 | `/assets/js/config.js` | Generated at runtime from `env.DOMAIN` (default `example.com`) — overrides the repo's static copy（需在 `wrangler.jsonc` assets 里声明 `run_worker_first` 才会执行，见下） |
 | Everything else | `env.ASSETS.fetch(request)` — serve static file |
@@ -54,6 +54,7 @@ assets/icons/         favicon.svg (referenced by all public pages + /stats)
 
 Key features:
 - **Docker auth**: 401 → parse WWW-Authenticate → fetch token → retry with Bearer
+- **raw fallback**: `raw.githubusercontent.com` 上游 5xx/429（GET 无 Range）时自动切 `cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{path}`；回退仅接受 2xx/3xx（其 404——如 jsDelivr 大小超限——不掩盖主源错误）；回退源经 `trusted` 参数透传跳过面向用户的 `ALLOWED_HOSTS` 门控（固定模板构造、非用户输入），内网/保留地址检查不豁免
 - **S3 redirect re-proxy**: intercepts 302/307 from AWS S3/CDN, re-proxies through Worker (critical for China access)
 - **S3 header patching**: auto-adds `x-amz-content-sha256` + `x-amz-date` for S3 requests
 - **Allowed hosts**: `ALLOWED_HOSTS` array controls which upstreams can be proxied |
