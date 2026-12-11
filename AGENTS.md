@@ -41,7 +41,7 @@ assets/icons/         favicon.svg (referenced by all public pages + /stats)
 |---|---|
 | `OPTIONS *` | Return 204 CORS preflight |
 | `/v2/*`、`/<registry>/*`（Docker 形态） | 区域限制：仅中国大陆 IP（`request.cf` 国家码、`CF-IPCountry` 兜底），否则 429 `REGION_RESTRICTED`；不可识别 fail-closed |
-| `/v2/auth` | Docker Hub token endpoint (401 challenge realm points here) |
+| `/v2/auth` | 统一 token 端点：按 `realm` 参数分发到对应 registry 的 token 端点（无参数默认 Hub；SSRF 白名单校验），`service`/`scope` 原样透传 |
 | `/v2/` (ping, no credentials) | 401 challenge with realm rewritten to `/v2/auth` — the daemon only learns the auth method from the ping response |
 | `/v2/<registry>/...` | daemon-style third-party registry pull (`docker pull domain/ghcr.io/owner/img` sends `/v2/ghcr.io/owner/img/...`); first name segment matched against `DOCKER_REGISTRIES` |
 | `/v2/...` | Proxy to Docker Hub Registry API (`registry-1.docker.io`) |
@@ -54,12 +54,13 @@ assets/icons/         favicon.svg (referenced by all public pages + /stats)
 **Assets-first routing pitfall**: Cloudflare 的静态资产层默认在 Worker 脚本之前命中匹配路径——`/assets/js/config.js` 这类需要运行时动态生成的拦截点，必须在 `wrangler.jsonc` 的 `assets` 里声明 `"run_worker_first": ["/assets/js/config.js"]` 才会执行，否则拦截是死代码：GET 返回旧版本资产缓存（`CF-Cache-Status: HIT` + 旧静态文本），POST 被资产层回 405。注意这两个症状都**不能**用来判断 Worker 脚本版本（脚本可能已是新版）；判断脚本是否生效用 `wrangler deployments status`（API 权威）。另外本地 `npx wrangler deploy` 会把磁盘上所有未被 `.assetsignore` 排除的目录一并上传（Git 构建端没有 `.mimosa` 等本地工具目录），新增本地目录后务必同步 `.assetsignore`，否则内部状态文件会被公开托管。
 
 Key features:
-- **Docker auth**: 401 → parse WWW-Authenticate → fetch token → retry with Bearer
+- **Docker auth**: 401 → parse WWW-Authenticate → fetch token → retry with Bearer；所有 registry 的 401 挑战 realm 一律改写为本代理 `/v2/auth?realm=<原始 realm>`（daemon 不再直连 auth.docker.io / ghcr.io 等取 token——国内直连常不通），`/v2/auth` 按 realm 参数分发（SSRF 白名单不变）；Docker Hub 凭据只发 Hub token 端点，第三方 registry（ghcr/quay…）一律匿名取 token（daemon 为镜像主机存的 Basic 会被剥除，否则必被第三方拒绝）
 - **raw fallback**: `raw.githubusercontent.com` 上游 5xx/429（GET 无 Range）时自动切 `cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{path}`；回退仅接受 2xx/3xx（其 404——如 jsDelivr 大小超限——不掩盖主源错误）；回退源经 `trusted` 参数透传跳过面向用户的 `ALLOWED_HOSTS` 门控（固定模板构造、非用户输入），内网/保留地址检查不豁免
 - **region gate**: Docker 拉取路径（`/v2/*` 与 `/<registry>/*`）经 `requestCountry()`（`request.cf.country` → `CF-IPCountry` 头兜底）判国家，非 CN 返回 429 `REGION_RESTRICTED`（Docker 风格错误体）；门控在 `recordProxyHit` 之前（429 不计数、不发上游请求）；GitHub 加速/静态/`/stats` 通道不受影响。测试 harness 的 `req()` 默认挂 `cf.country='CN'`（`init.cf=null` 表示无 cf），T13 覆盖境外/头兜底/fail-closed/第三方 registry/ping+auth/GitHub 不受影响
 - **S3 redirect re-proxy**: intercepts 302/307 from AWS S3/CDN, re-proxies through Worker (critical for China access)
 - **S3 header patching**: auto-adds `x-amz-content-sha256` + `x-amz-date` for S3 requests
 - **Allowed hosts**: `ALLOWED_HOSTS` array controls which upstreams can be proxied |
+- **Accept 头坑（运维排查用）**: gcr.io / ghcr.io 在请求 Accept 未覆盖 manifest 实际媒体类型时（如缺 OCI index）回 404（`MANIFEST_UNKNOWN` / "Accept header does not support ..."），并非仓库不存在或代理故障；docker daemon 始终发完整 Accept 集合，不受影响；用 curl 手测 manifest 须带全量媒体类型（docker manifest v1/v2 + list v1/v2 + OCI image + OCI index），否则会误判为 registry 链路坏
 
 ### Docker credential injection (optional)
 
@@ -73,6 +74,7 @@ Set these secrets on the Worker (Cloudflare dashboard → Settings → Variables
 - Auth priority: client's own Basic (`docker login`) > injected account > anonymous.
 - Opt-in: unset ⇒ behavior identical to before (anonymous pulls).
 - Credentials are read only from `env`; no credential literals anywhere in source.
+- Credentials are used only against the Docker Hub token endpoint (`auth.docker.io`): injected/client Basic is never sent to third-party registry token endpoints (ghcr/quay etc. reject Hub credentials), so third-party pulls authenticate anonymously.
 - The token realm (from upstream 401 `WWW-Authenticate`) is SSRF-validated against `ALLOWED_TOKEN_HOSTS`: only http/https and known Docker registry/auth domains are allowed.
 - Optional `DOCKER_WINDOW_QUOTA` (overrides the 6h-window pull budget shown by the stats bar; default 200 = official free limit) is documented under Request statistics below.
 

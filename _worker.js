@@ -306,8 +306,10 @@ const ALLOWED_TOKEN_HOSTS = new Set([
   ...DOCKER_REGISTRIES, // registry-1.docker.io / ghcr.io / quay.io / gcr.io / k8s.gcr.io / registry.k8s.io / docker.cloudsmith.io
 ]);
 
-/** 解析 WWW-Authenticate 并拿 token（各属性独立解析，不依赖顺序） */
-async function fetchDockerToken(wwwAuth, request, injectedAuth) {
+/** 解析 WWW-Authenticate 并拿 token（各属性独立解析，不依赖顺序）
+ * scopeOverride：第三方 registry 的挑战 scope 不可信（ghcr/gcr 均观测到污染），
+ * 由调用方从目标路径重建；Hub 仍用挑战自带 scope */
+async function fetchDockerToken(wwwAuth, request, injectedAuth, scopeOverride = null) {
   const realm = wwwAuth.match(/realm="([^"]+)"/)?.[1];
   if (!realm) return null;
 
@@ -325,13 +327,15 @@ async function fetchDockerToken(wwwAuth, request, injectedAuth) {
   }
 
   const service = wwwAuth.match(/service="([^"]*)"/)?.[1] || 'registry.docker.io';
-  const scope = wwwAuth.match(/scope="([^"]*)"/)?.[1] || '';
+  const scope = scopeOverride || wwwAuth.match(/scope="([^"]*)"/)?.[1] || '';
   tokenUrl.searchParams.set('service', service);
   if (scope) tokenUrl.searchParams.set('scope', scope);
 
-  // 凭据优先级：客户端自带 Basic > env 注入账号 > 匿名
+  // 凭据优先级：客户端自带 Basic > env 注入账号 > 匿名；
+  // 但仅对 Hub token 端点生效——Docker Hub 凭据发给 ghcr/quay 等第三方
+  // registry 的 token 端点会被拒绝（401/403），第三方一律匿名取 token
   const headers = { Accept: 'application/json' };
-  const auth = resolveDockerAuth(request, injectedAuth);
+  const auth = host === 'auth.docker.io' ? resolveDockerAuth(request, injectedAuth) : null;
   if (auth) headers.Authorization = auth;
 
   try {
@@ -357,12 +361,13 @@ function rewriteAuthChallenge(resp, request) {
   try {
     const origin = new URL(request.url).origin;
     rewritten = www.replace(/realm="([^"]+)"/, (_, realm) => {
-      const u = new URL(realm);
-      if (u.host === 'auth.docker.io') {
-        return `realm="${origin}/v2/auth"`;
-      }
-      // 其他 registry（ghcr.io 等）的 token 端点保持原样
-      return _;
+      let u;
+      try { u = new URL(realm); } catch { return _; }
+      // 所有 registry（auth.docker.io / ghcr.io / quay.io …）的 realm 一律改写为
+      // 本代理 /v2/auth 并携带原始 realm：国内客户端直连这些认证服务器常不通，
+      // daemon 直连取 token 会失败；/v2/auth 按 realm 参数分发到对应 token 端点
+      //（白名单校验见 auth 端点处理器），daemon 追加的 service/scope 原样透传
+      return `realm="${origin}/v2/auth?realm=${encodeURIComponent(u.href)}"`;
     });
   } catch {
     return resp;
@@ -414,7 +419,17 @@ async function proxyWithAuth(targetUrl, request, isDocker, redirectCount = 0, in
   // ===== Docker 401 → 拿 token 重试 =====
   if (isDocker && upstream.status === 401) {
     const wwwAuth = upstream.headers.get('WWW-Authenticate');
-    const token = wwwAuth ? await fetchDockerToken(wwwAuth, request, injectedAuth) : null;
+    // 第三方 registry 挑战 scope 不可信（ghcr 见 Basic 回 bogus scope、gcr 匿名也污染
+    // repo scope），一律从目标路径重建 repository:<repo>:pull；Hub 用挑战自带 scope
+    let scopeOverride = null;
+    if (wwwAuth) {
+      const th = new URL(targetUrl).hostname;
+      if (th !== 'registry-1.docker.io' && th !== 'auth.docker.io') {
+        const mRepo = new URL(targetUrl).pathname.match(/^\/v2\/(.+?)\/(?:manifests|blobs)\//);
+        if (mRepo) scopeOverride = `repository:${mRepo[1]}:pull`;
+      }
+    }
+    const token = wwwAuth ? await fetchDockerToken(wwwAuth, request, injectedAuth, scopeOverride) : null;
     if (token) {
       const authHeaders = buildReqHeaders(request, targetUrl);
       authHeaders.set('Authorization', `Bearer ${token}`);
@@ -520,6 +535,7 @@ function parseDockerPath(pathname, search) {
       return {
         targetUrl: `https://${mThird[1]}/v2${mThird[2]}${search || ''}`,
         isDocker: true,
+        stripAuth: true,
       };
     }
     return {
@@ -537,6 +553,7 @@ function parseDockerPath(pathname, search) {
     return {
       targetUrl: `https://${host}/v2/${imagePath}`,
       isDocker: true,
+      stripAuth: host !== 'registry-1.docker.io',
     };
   }
 
@@ -722,17 +739,43 @@ export default {
       });
     }
 
-    // —— Docker 认证端点：401 挑战的 realm 指向 /v2/auth ——
-    // daemon 会追加 ?service=...&scope=...（可能带 Basic 凭据），转发给 auth.docker.io
-    // 凭据优先级：daemon 自带 Basic（docker login）> env 注入账号；daemon 无凭据时注入 env 账号
+    // —— Docker 认证端点：401 挑战的 realm 指向 /v2/auth（携带原始 realm 参数）——
+    // daemon 会追加 ?service=...&scope=...（可能带 Basic 凭据）；按 realm 参数分发到
+    // 对应 registry 的 token 端点（无 realm 参数时默认 Hub），service/scope 原样透传。
+    // 凭据优先级：daemon 自带 Basic（docker login）> env 注入账号 > 匿名；
+    // 但仅对 Hub token 端点生效——Hub 凭据对 ghcr/quay 等一律被拒，第三方匿名取 token，
+    // 入站 Basic（daemon 为镜像主机存的 Hub 凭据）在第三方路由上必须剥除
     if (pathname === '/v2/auth') {
-      let authReq = request;
-      if (injectedAuth && !request.headers.has('Authorization')) {
-        const h = new Headers(request.headers);
-        h.set('Authorization', injectedAuth);
-        authReq = new Request(request, { headers: h });
+      const params = new URLSearchParams(search || '');
+      const realmParam = params.get('realm');
+      let tokenTarget = 'https://auth.docker.io/token';
+      let isHub = true;
+      if (realmParam) {
+        let ru = null;
+        try { ru = new URL(realmParam); } catch (_) { /* 解析失败按拒绝处理 */ }
+        const rh = ru ? ru.hostname.toLowerCase() : '';
+        // SSRF 防护同 fetchDockerToken：仅 http/https + 白名单 + 非内网/保留地址
+        if (!ru || (ru.protocol !== 'http:' && ru.protocol !== 'https:')
+            || isInternalHost(rh) || !ALLOWED_TOKEN_HOSTS.has(rh)) {
+          return new Response('{"errors":[{"code":"DENIED","message":"realm not allowed"}]}', {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        tokenTarget = ru.href;
+        isHub = rh === 'auth.docker.io';
       }
-      return proxyWithAuth('https://auth.docker.io/token' + (search || ''), authReq, true, 0, injectedAuth);
+      const h = new Headers(request.headers);
+      if (!isHub) h.delete('Authorization');
+      else if (injectedAuth && !request.headers.has('Authorization')) h.set('Authorization', injectedAuth);
+      const qs = new URLSearchParams();
+      const svc = params.get('service');
+      const scope = params.get('scope');
+      if (svc) qs.set('service', svc);
+      if (scope) qs.set('scope', scope);
+      const target = tokenTarget + (qs.toString() ? (tokenTarget.includes('?') ? '&' : '?') + qs.toString() : '');
+      const authReq = new Request(request, { headers: h });
+      return proxyWithAuth(target, authReq, true, 0, isHub ? injectedAuth : null);
     }
 
     // —— Docker 路径 ——
@@ -748,7 +791,16 @@ export default {
         && hubTarget.hostname === 'registry-1.docker.io'
         && /\/manifests\//.test(hubTarget.pathname);
       recordProxyHit(request, env, ctx, hubPull);
-      return serveCached(request, ctx, docker.targetUrl, docker.isDocker, injectedAuth);
+      // 第三方 registry 首跳剥除入站 Authorization：daemon 为镜像主机存的 Basic 是
+      // Hub 凭据，ghcr 等见到 Basic 会回 bogus scope（repository:user/image:pull）的
+      // 挑战，导致 token scope 失配、401 死循环；匿名首跳才是正确姿势
+      let dockerReq = request;
+      if (docker.stripAuth && request.headers.has('Authorization')) {
+        const dh = new Headers(request.headers);
+        dh.delete('Authorization');
+        dockerReq = new Request(request, { headers: dh });
+      }
+      return serveCached(dockerReq, ctx, docker.targetUrl, docker.isDocker, injectedAuth);
     }
 
     // —— 通用 URL 代理 (/https://github.com/...) ——

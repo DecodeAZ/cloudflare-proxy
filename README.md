@@ -9,7 +9,7 @@
 | GitHub 加速 | `git clone`、Release 附件、Raw 文件、Archive 归档，通过 `/https://github.com/...` 路径代理 |
 | Docker 镜像 | Registry Mirror 方式代理 Docker Hub；`docker pull 你的域名/nginx` 单次拉取 |
 | 多 Registry | 自动识别 `ghcr.io`、`quay.io`、`gcr.io`、`registry.k8s.io` 等，无需单独配置 |
-| 自动鉴权 | 拦截 401 挑战 → 获取 Bearer Token → 自动重试；支持 `docker login` 透传账号配额，规避匿名限流 |
+| 自动鉴权 | 拦截 401 挑战 → 获取 Bearer Token → 自动重试；支持 `docker login` 透传账号配额，规避匿名限流；所有 registry 的 401 realm 改写走本代理取 token（ghcr 等无需直连认证服务器），第三方 registry 匿名鉴权 |
 | 账号配额注入 | 可选设置 `DOCKER_USERNAME` / `DOCKER_PASSWORD`：匿名拉取改走部署者账号配额（官方免费档 200 次/6h）；客户端自带凭据时优先用客户端的 |
 | 请求统计 | 可选：`/stats` 私有页（`STATS_TOKEN` 保护）——当天全部请求公网 IP（含归属地）+ 6 小时滑动窗口配额余量进度条 |
 | S3 反代 | 拦截 302/307 重定向到 AWS S3 的响应并重新代理，解决国内直连 S3 慢的问题 |
